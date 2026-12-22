@@ -1,0 +1,18 @@
+# Solo se publica el programa. La versión web anterior, capturas, copias de datos y claves se quedan aquí.
+/*
+!/.gitignore
+!/LEEME.md
+!/publicar.mjs
+!/app/
+!/referencia/
+target/
+node_modules/
+*.pem
+*.db
+*.update
+*copia*.json
+*.node
+/referencia/entradas.jsonl
+/referencia/rust/logica-rs/cases.jsonl
+/referencia/rust/audit.jsonl
+/referencia/rust/logica-rs/recorded-from.json

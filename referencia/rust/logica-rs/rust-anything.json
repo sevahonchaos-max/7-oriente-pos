@@ -1,0 +1,82 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "logica.js",
+  "language": "ts",
+  "kind": "napi",
+  "crate_name": "logica-rs",
+  "exports": [
+    {
+      "name": "dispatch",
+      "file": "logica.js",
+      "line": 11,
+      "params": [
+        {
+          "name": "state",
+          "ts_type": "any",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "action",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "args",
+          "ts_type": "any",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "now",
+          "ts_type": "number",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "any",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "bill",
+      "file": "logica.js",
+      "line": 23,
+      "params": [
+        {
+          "name": "state",
+          "ts_type": "any",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "table",
+          "ts_type": "any",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "at",
+          "ts_type": "number",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "any",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": [],
+  "end_state": "replace",
+  "domain": {
+    "generator": "node entradas.mjs"
+  }
+}
