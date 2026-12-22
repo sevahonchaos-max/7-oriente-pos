@@ -139,6 +139,13 @@ button:disabled { cursor: not-allowed; }
 .top-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .main { padding: 24px; }
 .notice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 8px 24px; border-bottom: 1px solid var(--line); color: var(--warn); }
+/* Tutorial: a la izquierda, porque abajo a la derecha salen los avisos y el panel de la mesa */
+.tour {
+  position: fixed; left: 264px; bottom: 24px; z-index: 45; display: grid; gap: 8px; width: 400px; padding: 20px;
+  background: var(--surface); border: 1px solid var(--edge); border-radius: var(--r-panel); box-shadow: 0 8px 24px rgb(0 0 0 / .4); animation: rise .35s var(--ease);
+}
+.tour:focus { outline: none; }
+.tour .actions { margin-top: 8px; }
 .side button[data-count]::after {
   content: attr(data-count); min-width: 20px; margin-left: auto; padding: 0 4px; border-radius: 10px;
   background: var(--accent); color: var(--on-accent); font: 500 var(--s)/20px var(--font-num); text-align: center;
@@ -370,6 +377,7 @@ button:disabled { cursor: not-allowed; }
   .top, .notice { padding: 8px 16px; }
   .top-user { display: none; }
   .main { padding: 16px 16px 96px; }
+  .tour { left: 12px; right: 12px; bottom: 84px; width: auto; }
   .toasts { inset: auto 16px 80px 16px; }
   .list-head { display: none !important; }
   .list--products, .list--users { --cols: minmax(0, 1fr) auto auto; }
@@ -2189,7 +2197,7 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
           options: [{ value: "all", label: "Todos (" + state.products.length + ")" }, { value: "low", label: "Stock bajo (" + state.products.filter(isLow).length + ")" }]
         })
       ),
-      visible.length === 0 ? h(Empty, { text: "Ningún producto coincide" }) :
+      visible.length === 0 ? h(Empty, { text: state.products.length ? "Ningún producto coincide" : "Todavía no hay productos" }) :
         h("div", { className: "list list--products" },
           h("div", { className: "list-head" }, h("span", null, "Producto"), h("span", null, "Categoría"), h("span", { className: "r" }, "Precio"), h("span", { className: "r" }, "Stock"), h("span", null)),
           visible.map(function (p) {
@@ -2588,7 +2596,7 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
           )
         : h(React.Fragment, null,
             h("p", { className: "muted" }, "Anota lo que hay físicamente. Las diferencias con el sistema quedan en el historial; el stock se corrige en Inventario."),
-            h("div", { className: "list list--count" }, props.products.map(function (p) {
+            props.products.length === 0 ? h(Empty, { text: "No hay productos que contar" }) : h("div", { className: "list list--count" }, props.products.map(function (p) {
               return h("label", { key: p.id },
                 h("span", null, p.name, props.blind ? null : h("span", { className: "muted" }, " (sistema: " + p.stock + ")")),
                 h(NumberInput, { className: "input-short", required: true, value: counted(p), onChange: function (n) { var next = Object.assign({}, counts); next[p.id] = n; setCounts(next); } })
@@ -2857,14 +2865,54 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
     );
   }
 
+  // Recorrido por las pantallas de verdad. Solo explica: no crea ni cambia nada.
+  var TOUR = [
+    { tab: "config", section: "usuarios", title: "Primero, las claves", text: "Edita tu usuario y cambia la clave 1234. Después crea un usuario para cada empleado: así el historial dice quién hizo cada cosa." },
+    { tab: "inventario", title: "Carga tu inventario", text: "Con \"Nuevo producto\" anotas nombre, precio y stock. Cada venta descuenta sola. Tus empleados pueden ajustar el stock, pero deben dar un motivo y tú lo verás." },
+    { tab: "tarifas", title: "Pon tus precios por hora", text: "Escribe el valor de cada mesa. Si cobras distinto según la hora, crea un horario con recargo o descuento." },
+    { tab: "config", section: "impresion", title: "Conecta la impresora", text: "Elige cómo imprimir, el ancho del papel y pulsa \"Imprimir prueba\". Más abajo decides qué boletas salen solas y cuáles preguntan." },
+    { tab: "caja", title: "Abre la caja", text: "Cada turno empieza aquí: cuentas el efectivo y los productos. Sin caja abierta no se puede cobrar." },
+    { tab: "mesas", title: "Maneja las mesas", text: "\"Iniciar\" enciende la mesa y su reloj. Toca una mesa para ver la cuenta, venderle productos, moverla a otra o editarla. \"Cobrar\" muestra el detalle antes de cerrar." },
+    { tab: "ventadirecta", title: "Vende en el mostrador", text: "Para quien compra algo sin jugar. Suma los productos y cobra." },
+    { tab: "historial", title: "Revisa qué pasó", text: "Todo queda anotado: pausas, ventas, cambios y entradas. En \"Por revisar\" está lo delicado de tus empleados, como ajustes de stock o faltantes." },
+    { tab: "caja", title: "Cierra el turno", text: "Cobra todas las mesas y pulsa \"Cerrar caja\". Cuentas de nuevo, y la app te dice si falta o sobra dinero o productos." },
+    { tab: "config", section: "datos", title: "Guarda una copia", text: "Hazlo cada semana y llévala fuera de este PC: si se daña, es lo único que recupera tus datos. Las actualizaciones llegan solas y se instalan al volver a abrir la app." }
+  ];
+
+  function TourCard(props) {
+    var step = TOUR[props.at], last = props.at === TOUR.length - 1, ref = useRef(null);
+    useEffect(function () { ref.current.focus({ preventScroll: true }); }, [props.at]);
+    return h("aside", {
+      ref: ref, tabIndex: -1, className: "tour", role: "dialog", "aria-label": "Tutorial",
+      onKeyDown: function (e) { if (e.key === "Escape") props.onGo(null); }
+    },
+      h("p", { className: "muted num" }, (props.at + 1) + " de " + TOUR.length),
+      h("h2", null, step.title),
+      h("p", null, step.text),
+      h("div", { className: "actions" },
+        last ? null : h(Button, { variant: "ghost", className: "push", onClick: function () { props.onGo(null); } }, "Salir"),
+        props.at ? h(Button, { variant: "ghost", onClick: function () { props.onGo(props.at - 1); } }, "Atrás") : null,
+        h(Button, { variant: "secondary", onClick: function () { props.onGo(last ? null : props.at + 1); } }, last ? "Terminar" : "Siguiente"))
+    );
+  }
+
+  function TutorialPanel(props) {
+    return h("section", { className: "stack narrow" },
+      h("h2", null, "Tutorial"),
+      h("p", { className: "muted" }, "Un recorrido de " + TOUR.length + " pasos por la app, en el orden en que conviene prepararla. No cambia nada y puedes salir cuando quieras."),
+      h("div", null, h(Button, { onClick: function () { props.goToTour(0); } }, "Empezar tutorial"))
+    );
+  }
+
   function ConfigView(props) {
-    var _tab = useState("usuarios"); var tab = _tab[0], setTab = _tab[1];
-    var panels = { usuarios: UsuariosPanel, impresion: ImpresionPanel, apariencia: AparienciaPanel, datos: DatosPanel };
+    var _tab = useState(props.section || "usuarios"); var tab = _tab[0], setTab = _tab[1];
+    useEffect(function () { if (props.section) setTab(props.section); }, [props.section]);
+    var panels = { usuarios: UsuariosPanel, impresion: ImpresionPanel, apariencia: AparienciaPanel, datos: DatosPanel, tutorial: TutorialPanel };
     return h("div", { className: "view" },
       h("div", { className: "view-head" }, h("h1", null, "Configuración"),
         h(Segmented, {
           label: "Sección", value: tab, onChange: setTab,
-          options: [{ value: "usuarios", label: "Usuarios" }, { value: "impresion", label: "Impresión" }, { value: "apariencia", label: "Apariencia" }, { value: "datos", label: "Datos" }]
+          options: [{ value: "usuarios", label: "Usuarios" }, { value: "impresion", label: "Impresión" }, { value: "apariencia", label: "Apariencia" }, { value: "datos", label: "Datos" }, { value: "tutorial", label: "Tutorial" }]
         })),
       h(panels[tab], props)
     );
@@ -2916,6 +2964,8 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
     var _tab = useState("mesas"); var setTab = _tab[1];
     var tab = allowed(_tab[0]) ? _tab[0] : "mesas";
     var printFlow = usePrintFlow();
+    var _tour = useState(null); var tour = _tour[0], setTour = _tour[1];
+    function goToTour(at) { setTour(at); if (at !== null) setTab(TOUR[at].tab); }
     var pending = isAdmin ? pendingReview(state).length : 0;
     var openDoor = isAdmin && !isMonitor && state.users.some(function (u) { return u.active && u.role === "admin" && u.factory; });
 
@@ -2955,9 +3005,11 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
           h(Button, { variant: "secondary", onClick: function () { setTab("config"); } }, "Cambiarla")) : null,
         h("main", { className: "main" }, h(VIEWS[tab].view, {
           state: state, user: user, readOnly: isMonitor, requestPrint: printFlow.requestPrint,
-          goToCaja: function () { setTab("caja"); }
+          goToCaja: function () { setTab("caja"); },
+          goToTour: goToTour, section: tour === null ? undefined : TOUR[tour].section
         }))
       ),
+      tour === null ? null : h(TourCard, { at: tour, onGo: goToTour }),
       printFlow.pending ? h(PrintConfirmModal, { ticket: printFlow.pending, onCancel: printFlow.cancelPrint, onConfirm: printFlow.confirmPrint }) : null
     );
   }

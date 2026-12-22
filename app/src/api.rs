@@ -22,33 +22,20 @@ fn uid() -> String {
     datos::hex(&datos::random::<16>())
 }
 
+/// Instalación nueva: cuatro mesas iguales y nada de ejemplo. El inventario y los horarios empiezan vacíos.
 fn seed() -> Value {
-    let table = |name: &str, color: &str, ball: &str, rate: i64, order: i64| {
-        json!({ "id": uid(), "name": name, "color": color, "ball_icon": ball, "hourly_rate": rate, "status": "free", "started_at": null,
-                "accumulated_seconds": 0, "current_session_id": null, "current_cash_register_id": null, "sort_order": order })
+    let table = |n: i64| {
+        json!({ "id": uid(), "name": format!("Mesa {n}"), "color": "#1F5C42", "ball_icon": n.to_string(), "hourly_rate": 6000, "status": "free", "started_at": null,
+                "accumulated_seconds": 0, "current_session_id": null, "current_cash_register_id": null, "sort_order": n })
     };
-    let product = |name: &str, category: &str, price: i64, stock: i64, low: i64| json!({ "id": uid(), "name": name, "category": category, "price": price, "stock": stock, "low_stock_threshold": low });
     json!({
         "users": [
-            { "id": uid(), "username": "admin", "password": "1234", "full_name": "Administrador General", "role": "admin", "active": true },
-            { "id": uid(), "username": "empleado1", "password": "1234", "full_name": "Camila Rojas", "role": "empleado", "active": true }
+            { "id": uid(), "username": "admin", "password": "1234", "full_name": "Administrador", "role": "admin", "active": true },
+            { "id": uid(), "username": "empleado1", "password": "1234", "full_name": "Empleado 1", "role": "empleado", "active": true }
         ],
         "currentUserId": null, "clientMode": "LOCAL", "notifications": [], "cashRegisters": [], "currentCashRegisterId": null,
-        "tables": [
-            table("Mesa 1", "#1F5C42", "1", 6000, 1), table("Mesa 2", "#2A6FDB", "2", 6000, 2),
-            table("Mesa 3", "#7A2E2E", "7", 7000, 3), table("Mesa VIP", "#C08A2E", "8", 9000, 4)
-        ],
-        "sessions": [], "reservations": [],
-        "schedules": [
-            { "id": uid(), "scope": "global", "table_id": null, "days_of_week": [5, 6], "start_time": "20:00", "end_time": "23:59", "kind": "surcharge", "percent": 20, "active": true },
-            { "id": uid(), "scope": "global", "table_id": null, "days_of_week": [1, 2, 3, 4], "start_time": "12:00", "end_time": "17:00", "kind": "discount", "percent": 20, "active": true }
-        ],
-        "products": [
-            product("Cerveza Cristal 350cc", "Bebidas", 2200, 48, 15), product("Agua mineral 500cc", "Bebidas", 1200, 30, 10),
-            product("Bebida cola 350cc", "Bebidas", 1500, 12, 15), product("Papas fritas", "Snacks", 2500, 20, 10),
-            product("Maní salado", "Snacks", 1800, 9, 15), product("Taco de pool (arriendo)", "Accesorios", 1000, 25, 5), product("Tiza pool", "Accesorios", 500, 40, 10)
-        ],
-        "sales": [],
+        "tables": [table(1), table(2), table(3), table(4)],
+        "sessions": [], "reservations": [], "schedules": [], "products": [], "sales": [],
         "printSettings": { "open_cash": "ask", "close_cash": "ask", "start_table": "ask", "pay_table": "ask", "direct_sale": "ask", "migrate_table": "ask" },
         "logs": [],
         "appSettings": { "theme": "dark", "primary_color": "#1F7A54", "accent_color": "#C08A2E", "secondary_color": "#4A362B", "ticket_width": "80mm" }

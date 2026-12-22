@@ -92,8 +92,56 @@ try {
   assert.ok(s.users.every((u) => u.password.startsWith("pbkdf2$"))); // ninguna clave queda escrita
   assert.ok(!JSON.stringify(await js("window.fetch('/api/estado', { method: 'POST', body: '{}' }).then((r) => r.json())")).includes("pbkdf2"));
   await load();
+
+  // De fábrica no trae ejemplos, y con todo vacío ninguna pantalla falla
+  s = await db(); for (const k of ["products", "schedules", "reservations", "sales", "sessions", "cashRegisters", "notifications"]) assert.deepEqual(s[k], [], k);
+  assert.deepEqual(s.users.map((u) => u.full_name), ["Administrador", "Empleado 1"]); assert.deepEqual(s.tables.map((x) => [x.name, x.hourly_rate]), [1, 2, 3, 4].map((n) => ["Mesa " + n, 6000]));
+  await click("Inventario", "nav"); assert.match(await text("main"), /Todavía no hay productos/);
+  await click("Caja", "nav"); await type("form input", 1000); await click("Siguiente"); assert.match(await text("main"), /No hay productos que contar/); await click("Abrir caja", "form"); await noPrint();
+  await click("Venta directa", "nav"); assert.match(await text("main"), /No hay productos/);
+
+  // Tutorial: recorre las pantallas en orden, se ve entero y no cambia ningún dato
+  const audit = () => js(`(() => {
+    const cv = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+    const rgb = (c, under) => { cv.fillStyle = under || "#000"; cv.fillRect(0, 0, 1, 1); cv.fillStyle = c; cv.fillRect(0, 0, 1, 1); return [...cv.getImageData(0, 0, 1, 1).data].slice(0, 3); };
+    const lum = (c) => { const [r, g, b] = c.map((v) => (v /= 255) <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4); return .2126 * r + .7152 * g + .0722 * b; };
+    const bad = [];
+    if (document.documentElement.scrollWidth > innerWidth) bad.push("desborde horizontal " + document.documentElement.scrollWidth);
+    for (const el of document.querySelectorAll("#root *")) {
+      const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
+      if (!r.width || cs.visibility === "hidden" || el.closest("svg, .toasts") || el.disabled || el.closest(":disabled")) continue;
+      if (el.matches("button, select, input:not([type=checkbox])") && r.height < 38) bad.push("bajo " + Math.round(r.height) + "px: " + (el.innerText || el.ariaLabel));
+      if (![...el.childNodes].some((n) => n.nodeType === 3 && n.data.trim())) continue;
+      if (el.scrollWidth > el.clientWidth + 1 && cs.display !== "inline" && !el.closest(".ticket")) bad.push("texto cortado: " + el.innerText);
+      let p = el, bg = null; while (p && !bg) { const b = getComputedStyle(p).backgroundColor; if (b !== "rgba(0, 0, 0, 0)") bg = b; p = p.parentElement; }
+      const a = lum(rgb(cs.color)), b = lum(rgb(bg || "#fff")), k = (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
+      if (k < 4.5) bad.push("contraste " + k.toFixed(1) + ": " + el.innerText.slice(0, 40));
+    }
+    return [...new Set(bad)];
+  })()`);
+  await click("Configuración", "nav"); await click("Tutorial", "main"); const untouched = await db(); await click("Empezar tutorial", "main");
+  const visited = [];
+  for (let i = 1; i <= 10; i++) {
+    assert.match(await text(".tour"), new RegExp("^" + i + " de 10"));
+    visited.push((await text("nav [aria-current]")).trim() + ((await text("main h1")) === "Configuración" ? "/" + (await text("main .seg [aria-pressed=true]")) : ""));
+    for (const [w, hgt] of [[390, 844], [1024, 768], [1440, 900]]) {
+      await size(w, hgt); await sleep(400); assert.deepEqual(await audit(), [], `tutorial ${i} a ${w}`);
+      assert.ok(await js(`(() => { const r = document.querySelector(".tour").getBoundingClientRect(); return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; })()`), `tutorial ${i} fuera de pantalla a ${w}`);
+      if (i === 6) await shot("tutorial-" + w);
+    }
+    if (i === 3) { await click("Atrás", ".tour"); await click("Siguiente", ".tour"); }
+    await click(i === 10 ? "Terminar" : "Siguiente", ".tour");
+  }
+  assert.deepEqual(visited, ["Configuración/Usuarios", "Inventario", "Tarifas", "Configuración/Impresión", "Caja", "Mesas", "Venta directa", "Historial", "Caja", "Configuración/Datos"]);
+  assert.equal(await text(".tour"), undefined); assert.deepEqual(await db(), untouched);
+  await click("Tutorial", "main"); await click("Empezar tutorial", "main"); await click("Salir", ".tour"); assert.equal(await text(".tour"), undefined);
+
+  // Datos para el resto de la prueba
+  s = await db(); s.currentCashRegisterId = null; s.cashRegisters = []; s.logs = []; s.users[1].full_name = "Camila Rojas"; s.tables[2].hourly_rate = 7000; s.tables[3].hourly_rate = 9000;
+  s.products = [["Cerveza", 2200, 48, 15], ["Agua mineral 500cc", 1200, 30, 10], ["Bebida cola 350cc", 1500, 12, 15], ["Papas fritas", 2500, 20, 10], ["Maní salado", 1800, 9, 15]].map(([name, price, stock, low], i) => ({ id: "p" + i, name, category: i < 3 ? "Bebidas" : "Snacks", price, stock, low_stock_threshold: low }));
+
   // Traspaso: una copia hecha con la versión web, con sus claves sin proteger y el violeta de fábrica
-  s = await db(); s.users.forEach((u) => { u.password = "1234"; delete u.factory; });
+  s.users.forEach((u) => { u.password = "1234"; delete u.factory; });
   s.appSettings.primary_color = "#7C6FEF"; s.schedules = []; s.products[0].name = "Producto antiguo";
   const setFile = async (path) => { const { root } = await cdp("DOM.getDocument"); const { nodeId } = await cdp("DOM.querySelector", { nodeId: root.nodeId, selector: "input[type=file]" }); await cdp("DOM.setFileInputFiles", { nodeId, files: [path] }); await sleep(1500); };
   const oldCopy = join(profile, "web.json"); writeFileSync(oldCopy, JSON.stringify({ version: "2026", state: s }));
@@ -150,24 +198,6 @@ try {
   await click("Avisos", "nav"); await type("main input", "Mañana llega la tiza"); await click("Publicar");
 
   // Contraste, desbordes y tamaño táctil en todas las vistas, temas y anchos
-  const audit = () => js(`(() => {
-    const cv = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
-    const rgb = (c, under) => { cv.fillStyle = under || "#000"; cv.fillRect(0, 0, 1, 1); cv.fillStyle = c; cv.fillRect(0, 0, 1, 1); return [...cv.getImageData(0, 0, 1, 1).data].slice(0, 3); };
-    const lum = (c) => { const [r, g, b] = c.map((v) => (v /= 255) <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4); return .2126 * r + .7152 * g + .0722 * b; };
-    const bad = [];
-    if (document.documentElement.scrollWidth > innerWidth) bad.push("desborde horizontal " + document.documentElement.scrollWidth);
-    for (const el of document.querySelectorAll("#root *")) {
-      const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
-      if (!r.width || cs.visibility === "hidden" || el.closest("svg, .toasts") || el.disabled || el.closest(":disabled")) continue;
-      if (el.matches("button, select, input:not([type=checkbox])") && r.height < 38) bad.push("bajo " + Math.round(r.height) + "px: " + (el.innerText || el.ariaLabel));
-      if (![...el.childNodes].some((n) => n.nodeType === 3 && n.data.trim())) continue;
-      if (el.scrollWidth > el.clientWidth + 1 && cs.display !== "inline" && !el.closest(".ticket")) bad.push("texto cortado: " + el.innerText);
-      let p = el, bg = null; while (p && !bg) { const b = getComputedStyle(p).backgroundColor; if (b !== "rgba(0, 0, 0, 0)") bg = b; p = p.parentElement; }
-      const a = lum(rgb(cs.color)), b = lum(rgb(bg || "#fff")), k = (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
-      if (k < 4.5) bad.push("contraste " + k.toFixed(1) + ": " + el.innerText.slice(0, 40));
-    }
-    return [...new Set(bad)];
-  })()`);
   await click("Mesas", "nav"); await click("Iniciar", ".tcard:nth-child(1)"); await noPrint();
   const views = ["Mesas", "Caja", "Venta directa", "Inventario", "Reservas", "Tarifas", "Avisos", "Historial", "Configuración"];
   const problems = [];
@@ -178,7 +208,7 @@ try {
       await size(w, hgt);
       for (const v of views) {
         await js(`[...document.querySelectorAll("nav button")].find((b) => b.innerText.trim() === ${JSON.stringify(v)}).click()`); await sleep(60);
-        const subs = v === "Configuración" ? ["Usuarios", "Impresión", "Apariencia", "Datos"] : [null];
+        const subs = v === "Configuración" ? ["Usuarios", "Impresión", "Apariencia", "Datos", "Tutorial"] : [null];
         for (const sub of subs) {
           if (sub) await click(sub, "main");
           await js("scrollTo(0, 0)");
@@ -276,7 +306,7 @@ try {
   await click("Historial", "nav"); assert.ok(!(await text("main")).includes("Marcar todo")); await click("Cerrar sesión");
 
   // El administrador lo encuentra todo marcado; revisar no borra nada
-  await login("admin"); const waiting = Number(await js(`document.querySelector("nav [data-count]").dataset.count`)); assert.equal(waiting, 4); // clave mala, conteo, ajuste y pausa
+  await login("admin"); const waiting = Number(await js(`document.querySelector("nav [data-count]").dataset.count`)); assert.equal(waiting, 3); // conteo, ajuste y pausa
   await click("Historial", "nav"); await shot("17-por-revisar"); assert.equal(await js(`document.querySelectorAll(".list--logs > *").length`), waiting);
   assert.deepEqual((await audit()), []); await size(390, 844); assert.deepEqual((await audit()), []); await shot("18-por-revisar-movil"); await size(1440, 900);
   const before = (await db()).logs.length; await click("Marcar todo como revisado", "main"); s = await db();
