@@ -2,7 +2,7 @@
 // Antes: cargo build --profile prueba --features prueba
 // Uso: node prueba.mjs [carpeta-para-capturas]
 import { spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync, copyFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync, copyFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -94,10 +94,20 @@ try {
   await load();
 
   // De fábrica no trae ejemplos, y con todo vacío ninguna pantalla falla
-  s = await db(); for (const k of ["products", "schedules", "reservations", "sales", "sessions", "cashRegisters", "notifications"]) assert.deepEqual(s[k], [], k);
+  s = await db(); for (const k of ["products", "schedules", "reservations", "sales", "sessions", "cashRegisters", "notifications", "tournaments"]) assert.deepEqual(s[k], [], k);
   assert.deepEqual(s.users.map((u) => u.full_name), ["Administrador", "Empleado 1"]); assert.deepEqual(s.tables.map((x) => [x.name, x.hourly_rate]), [1, 2, 3, 4].map((n) => ["Mesa " + n, 6000]));
   await click("Inventario", "nav"); assert.match(await text("main"), /Todavía no hay productos/);
-  await click("Caja", "nav"); await type("form input", 1000); await click("Siguiente"); assert.match(await text("main"), /No hay productos que contar/); await click("Abrir caja", "form"); await noPrint();
+  await click("Caja", "nav"); 
+  // Billetes: 3 de 20.000, 1 de 10.000, 1 de 5.000 y 1 de 1.000 son $76.000, y así salen en la boleta
+  for (const [i, n] of [[1, 3], [2, 1], [3, 1], [5, 1]]) await type(`.list--bills > :nth-child(${i}) input`, n);
+  assert.equal(await js(`document.querySelector(".cash-total").value`), "76000"); await shot("01-billetes");
+  await click("Siguiente"); assert.match(await text("main"), /No hay productos que contar/); await click("Abrir caja", "form"); await sleep(200);
+  const slip = (await js(`document.querySelector("dialog pre").textContent`)).split("\n");
+  assert.ok(slip.some((l) => /^3 x \$20\.000 +\$60\.000$/.test(l)) && slip.some((l) => /^Efectivo inicial +\$76\.000$/.test(l)) && slip.every((l) => l.length <= 35), slip.join("\n"));
+  assert.ok(await js(`document.querySelector(".ticket img").naturalWidth`) === 306);
+  await click("Imprimir", "#root dialog"); for (let i = 0; i < 40 && !existsSync(join(profile, "datos/boleta.pdf")); i++) await sleep(100);
+  assert.ok(existsSync(join(profile, "datos/boleta.pdf")), "no se imprimió"); if (shots) { await sleep(1500); copyFileSync(join(profile, "datos/boleta.pdf"), join(shots, "boleta.pdf")); }
+  assert.deepEqual((await db()).cashRegisters[0].initial_cash_detail.map((b) => b.value * b.count), [60000, 10000, 5000, 1000]);
   await click("Venta directa", "nav"); assert.match(await text("main"), /No hay productos/);
 
   // Tutorial: recorre las pantallas en orden, se ve entero y no cambia ningún dato
@@ -121,8 +131,8 @@ try {
   })()`);
   await click("Configuración", "nav"); await click("Tutorial", "main"); const untouched = await db(); await click("Empezar tutorial", "main");
   const visited = [];
-  for (let i = 1; i <= 10; i++) {
-    assert.match(await text(".tour"), new RegExp("^" + i + " de 10"));
+  for (let i = 1; i <= 11; i++) {
+    assert.match(await text(".tour"), new RegExp("^" + i + " de 11"));
     visited.push((await text("nav [aria-current]")).trim() + ((await text("main h1")) === "Configuración" ? "/" + (await text("main .seg [aria-pressed=true]")) : ""));
     for (const [w, hgt] of [[390, 844], [1024, 768], [1440, 900]]) {
       await size(w, hgt); await sleep(400); assert.deepEqual(await audit(), [], `tutorial ${i} a ${w}`);
@@ -130,9 +140,9 @@ try {
       if (i === 6) await shot("tutorial-" + w);
     }
     if (i === 3) { await click("Atrás", ".tour"); await click("Siguiente", ".tour"); }
-    await click(i === 10 ? "Terminar" : "Siguiente", ".tour");
+    await click(i === 11 ? "Terminar" : "Siguiente", ".tour");
   }
-  assert.deepEqual(visited, ["Configuración/Usuarios", "Inventario", "Tarifas", "Configuración/Impresión", "Caja", "Mesas", "Venta directa", "Historial", "Caja", "Configuración/Datos"]);
+  assert.deepEqual(visited, ["Configuración/Usuarios", "Inventario", "Tarifas", "Configuración/Impresión", "Caja", "Mesas", "Venta directa", "Torneos", "Historial", "Caja", "Configuración/Datos"]);
   assert.equal(await text(".tour"), undefined); assert.deepEqual(await db(), untouched);
   await click("Tutorial", "main"); await click("Empezar tutorial", "main"); await click("Salir", ".tour"); assert.equal(await text(".tour"), undefined);
 
@@ -141,7 +151,7 @@ try {
   s.products = [["Cerveza", 2200, 48, 15], ["Agua mineral 500cc", 1200, 30, 10], ["Bebida cola 350cc", 1500, 12, 15], ["Papas fritas", 2500, 20, 10], ["Maní salado", 1800, 9, 15]].map(([name, price, stock, low], i) => ({ id: "p" + i, name, category: i < 3 ? "Bebidas" : "Snacks", price, stock, low_stock_threshold: low }));
 
   // Traspaso: una copia hecha con la versión web, con sus claves sin proteger y el violeta de fábrica
-  s.users.forEach((u) => { u.password = "1234"; delete u.factory; });
+  s.users.forEach((u) => { u.password = "1234"; delete u.factory; }); delete s.tournaments; // esa versión no tenía torneos
   s.appSettings.primary_color = "#7C6FEF"; s.schedules = []; s.products[0].name = "Producto antiguo";
   const setFile = async (path) => { const { root } = await cdp("DOM.getDocument"); const { nodeId } = await cdp("DOM.querySelector", { nodeId: root.nodeId, selector: "input[type=file]" }); await cdp("DOM.setFileInputFiles", { nodeId, files: [path] }); await sleep(1500); };
   const oldCopy = join(profile, "web.json"); writeFileSync(oldCopy, JSON.stringify({ version: "2026", state: s }));
@@ -151,14 +161,26 @@ try {
   assert.equal(await js(`document.documentElement.style.getPropertyValue("--primary")`), "#1F7A54");
 
   // Abrir caja
-  await click("Abrir caja"); await type("form input", 50000); await shot("02-abrir-caja");
+  // Borrar y escribir no arrastra un cero: ni 01 ni 10
+  await click("Abrir caja"); const typed = () => js(`document.querySelector("form input").value`);
+  await type("form input", 7); await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 }); await sleep(40); assert.equal(await typed(), "");
+  await cdp("Input.insertText", { text: "1" }); await sleep(40); assert.equal(await typed(), "1"); await type("form input", "0050"); assert.equal(await typed(), "50");
+  await type("form .cash-total", 50000); await shot("02-abrir-caja");
   await click("Siguiente"); await click("Abrir caja", "form"); await shot("03-boleta"); await noPrint();
   s = await db();
   assert.equal(s.cashRegisters[0].initial_cash, 50000);
   assert.equal(s.cashRegisters[0].initial_inventory_snapshot[0].name, "Producto antiguo");
 
   // Iniciar mesa y simular una hora de juego
+  // Cada saque de la lista mete las cinco bolas, y la blanca y la de la mesa vuelven a su sitio
+  const html = readFileSync(join(here, "interfaz.html"), "utf8"), pool = new Function(html.slice(html.indexOf("  var RACK = "), html.indexOf("  // Pasa un recorrido")) + "; return { RACK, BREAKS, BREAK_FORCE, BREAK_BURST, ball, shoot };")();
+  for (const aim of pool.BREAKS) {
+    const balls = [pool.ball(172, 50, 7, true), pool.ball(28, 50, 9, true), ...pool.RACK.map((b) => pool.ball(b[1], b[2], 7))]; pool.shoot(balls, -pool.BREAK_FORCE, pool.BREAK_FORCE * aim, 1104, pool.BREAK_BURST);
+    assert.ok(balls.slice(2).every((b) => b.pot), `saque ${aim}: quedó una bola`);
+    for (const b of balls.slice(0, 2)) assert.ok(Math.hypot(b.path.at(-1)[0] - b.home.x, b.path.at(-1)[1] - b.home.y) < 0.5, `saque ${aim}: no vuelve`);
+  }
   await click("Mesas", "nav"); await click("Iniciar", ".tcard:nth-child(1)");
+  assert.equal(await js(`[...document.querySelectorAll(".tcard:nth-child(1) .pool-rack")].filter((b) => b.getAnimations().length).length`), 5);
   await click("Iniciar", ".tcard:nth-child(2)"); await noPrint(); await sleep(100); await noPrint(); // ninguna de las dos boletas se pierde
   await click("Pausar", ".tcard:nth-child(2)");
   s = await db(); s.tables[0].started_at = new Date(Date.now() - 3600e3).toISOString();
@@ -184,7 +206,9 @@ try {
   s = await db();
   assert.equal(s.sales[0].total, shown);
   assert.ok(Number.isInteger(shown) && Math.abs(shown - (6000 + 2400)) < 60, "1 h jugada en la mesa de $6.000 + 2 aguas: " + shown);
-  await click("Cobrar", ".tcard:nth-child(2)"); await js(`document.querySelector("dialog .btn-big").click()`); await sleep(80); await noPrint();
+  await click("Cobrar", ".tcard:nth-child(2)"); await js(`document.querySelector("dialog .btn-big").click()`); await sleep(80);
+  assert.match(await js(`document.querySelector(".tcard:nth-child(2) .pool-ball").getAnimations().map((a) => a.effect.getKeyframes()).find((k) => k.length > 9).at(-1).transform`), /^translate\(100(\.00)?px, 91?(\.00)?px\)/); // al cobrar, la bola de la mesa entra
+  await noPrint();
 
   // Venta directa: el carrito se vacía, un segundo toque no repite la venta
   await click("Venta directa", "nav"); await click("Agregar Papas fritas"); await shot("09-venta-directa");
@@ -197,9 +221,40 @@ try {
   s = await db(); assert.equal(s.reservations[0].reservation_date, await js(`new Date().toLocaleDateString("sv-SE")`));
   await click("Avisos", "nav"); await type("main input", "Mañana llega la tiza"); await click("Publicar");
 
+  // Torneo de cinco a doble eliminación: se crea, se juega desde Torneos y desde Mesas, y queda en el historial
+  await click("Torneos", "nav"); await click("Nuevo torneo"); await type("dialog input", "Copa"); await click("Doble eliminación", "dialog");
+  await type("dialog textarea", "Ana\nBeto\nCarla\nDiego\nana"); await click("Crear torneo", "dialog"); assert.equal((await db()).tournaments.length, 0); // repetida
+  await type("dialog textarea", "Ana\nBeto\nCarla\nDiego\nElisa"); await shot("20-torneo-nuevo"); await click("Crear torneo", "dialog"); await sleep(1500); await shot("21-torneo-cuadro");
+  const cup = async () => (await db()).tournaments.at(-1), ready = (c) => c.matches.findIndex((m) => !m.score && m.players.every((p) => p !== null && p >= 0));
+  const openMatch = async (i) => { await js(`(() => { const b = document.querySelector('main .bracket:not(.bracket--mini) [data-m="${i}"]'); b.scrollIntoView({ block: "center", inline: "center" }); b.click(); })()`); await sleep(120); };
+  let c = await cup(), i = ready(c); await openMatch(i); assert.equal(await js(`document.querySelector("dialog .btn-primary").disabled`), true); // sin empates
+  await pick("dialog select", c.matches[i].table ?? (await db()).tables[1].id); await sleep(80); await shot("22-torneo-partido");
+  await click("Cerrar", "dialog"); await sleep(300); assert.equal(await text(".match.is-live .match-table"), (await db()).tables[1].name);
+  // Desde Mesas: la versión mini muestra el partido en juego, y anotar ahí hace rodar las bolas
+  await click("Mesas", "nav"); assert.match(await text(".cup-mini .chip.is-live"), /Mesa 2/); await shot("23-torneo-mini");
+  await js(`document.querySelector(".cup-mini .chip.is-live").click()`); await sleep(120); await type("dialog .match-score:nth-child(1) input", 5); await type("dialog .match-score:nth-child(2) input", 3); await click("Guardar resultado", "dialog");
+  assert.equal(await js(`document.querySelectorAll(".cup-mini .runner").length`), 2, "ganador y perdedor ruedan"); await sleep(2200); assert.equal(await js(`document.querySelectorAll(".runner").length`), 0);
+  assert.deepEqual((await cup()).matches[i].score, [5, 3]);
+  await click("Ocultar", ".cup-mini"); assert.equal(await js(`!!document.querySelector(".cup-mini .bracket")`), false); await click("Mostrar", ".cup-mini");
+  await click("Ver torneo", ".cup-mini"); await sleep(900);
+  for (let first = true; (i = ready(c = await cup())) !== -1; first = false) {
+    await openMatch(i); await type("dialog .match-score:nth-child(1) input", 2); await type("dialog .match-score:nth-child(2) input", 4); await click("Guardar resultado", "dialog"); await sleep(first ? 700 : 150); if (first) await shot("24-torneo-rodando");
+  }
+  // Un resultado que ya definió otro partido no se borra; el último sí
+  await openMatch(0 + c.matches.findIndex((m) => m.score)); await click("Borrar resultado", "dialog"); assert.ok(JSON.stringify((await cup()).matches) === JSON.stringify(c.matches)); await click("Cerrar", "dialog");
+  await sleep(2600); await shot("25-campeon"); const winner = c.players[c.podium[0]]; assert.match(await text(".champion"), new RegExp("Campeón\\s+" + winner)); assert.equal(c.podium.length, 3);
+  await size(390, 844); await sleep(200); assert.deepEqual(await audit(), []); await size(1440, 900);
+  await click("Terminar torneo"); c = await cup(); assert.ok(c.status === "closed" && c.closed_at); await click("Volver a torneos"); assert.match(await text(".list--cups"), new RegExp("Copa[^]*" + winner)); await shot("26-torneos-historial");
+  assert.equal((await act("scoreMatch", c.id, 0, 1, 0)).error, "Ese torneo ya terminó"); await click("Mesas", "nav"); assert.equal(await js(`!!document.querySelector(".cup-mini")`), false);
+  // Todos contra todos: queda en juego para revisar la mini y la tabla en todos los tamaños
+  await act("createTournament", { name: "Liga de los jueves", format: "round", players: ["Ana", "Beto", "Carla", "Diego"] }); c = await cup(); await load("1234");
+  await click("Torneos", "nav"); await click("Ver Liga de los jueves"); await openMatch(0); await type("dialog .match-score:nth-child(1) input", 1); await type("dialog .match-score:nth-child(2) input", 5); await click("Guardar resultado", "dialog"); await sleep(900);
+  assert.equal(await text(".list--standings > :nth-child(2) .match-name"), c.players[c.matches[0].players[1]]);
+  for (const w of [1440, 390]) { await size(w, 900); await sleep(200); assert.deepEqual(await audit(), [], `liga a ${w}`); await shot("27-liga-" + w); } await size(1440, 900); await click("Volver a torneos");
+
   // Contraste, desbordes y tamaño táctil en todas las vistas, temas y anchos
   await click("Mesas", "nav"); await click("Iniciar", ".tcard:nth-child(1)"); await noPrint();
-  const views = ["Mesas", "Caja", "Venta directa", "Inventario", "Reservas", "Tarifas", "Avisos", "Historial", "Configuración"];
+  const views = ["Mesas", "Caja", "Venta directa", "Inventario", "Torneos", "Reservas", "Tarifas", "Avisos", "Historial", "Configuración"];
   const problems = [];
   for (const theme of ["dark", "light"]) {
     await size(1440, 900);
@@ -222,21 +277,22 @@ try {
       await click("Cerrar panel");
     }
   }
+  // Barra lateral blanca: solo se ofrece en el modo claro, y ahí también se lee todo
+  await size(1440, 900); await click("Configuración", "nav"); await click("Apariencia", "main"); await click("Blanca", "main"); await sleep(400);
+  assert.equal(await js(`getComputedStyle(document.querySelector(".side")).backgroundColor`), "rgb(255, 255, 255)"); problems.push(...(await audit()).map((p) => "barra blanca: " + p)); await shot("28-barra-blanca");
+  await click("Oscuro", "main"); await sleep(400); assert.notEqual(await js(`getComputedStyle(document.querySelector(".side")).backgroundColor`), "rgb(255, 255, 255)"); await assert.rejects(click("Blanca", "main"), /no existe/); await click("Claro", "main");
   assert.deepEqual(problems, []);
   await size(1440, 900);
 
-  // Papel: una sola página y sin cortar columnas, en 80 y 58 mm
+  // La prueba de impresión sale por Windows, en 80 y 58 mm
   await click("Configuración", "nav"); await click("Impresión", "main"); await click("Por Windows", "main");
-  await js("window.print = () => { window.printed = (window.printed || 0) + 1 }");
   for (const w of ["80 mm", "58 mm"]) {
-    await click(w, "main"); await click("Imprimir prueba"); await cdp("Emulation.setEmulatedMedia", { media: "print" });
-    const m = await js(`(() => { const r = document.querySelector("#print-root"), p = document.querySelector("#print-text"), rg = document.createRange(); rg.selectNodeContents(p);
-      return { text: rg.getBoundingClientRect().width, box: p.clientWidth, doc: document.documentElement.scrollHeight, root: r.offsetHeight }; })()`);
-    assert.ok(m.text <= m.box + 1, `${w}: el texto (${m.text}) no cabe en ${m.box}`);
-    assert.ok(m.root < 600, `${w}: boleta de ${m.root}px`);
-    await cdp("Emulation.setEmulatedMedia", { media: "" });
+    // Windows retiene el PDF anterior un momento
+    for (let i = 0; ; i++) { try { rmSync(join(profile, "datos/boleta.pdf"), { force: true }); break; } catch (e) { if (i > 50) throw e; await sleep(200); } }
+    await click(w, "main"); await click("Imprimir prueba");
+    for (let i = 0; i < 40 && !existsSync(join(profile, "datos/boleta.pdf")); i++) await sleep(100);
+    assert.ok(existsSync(join(profile, "datos/boleta.pdf")), `${w}: no se imprimió`);
   }
-  assert.equal(await js("window.printed"), 2);
 
   // Tramos en la app: dos horas de juego con descuento en la primera
   const hhmm = (ms) => new Date(ms).toTimeString().slice(0, 5);
@@ -252,9 +308,21 @@ try {
   await click("Mesas", "nav"); assert.equal(await money(), fair); // lo ya jugado no cambia si se borra el horario
   await click("Cobrar", ".tcard:nth-child(1)"); await shot("14-cobro-por-tramos"); await click("Volver", "dialog");
 
+  // Animación de inicio: nítida, se repite desde Apariencia, no tapa la app al terminar y se puede apagar
+  const splash = () => js(`!!document.querySelector(".splash")`), introSeg = (label) => js(`[...document.querySelectorAll("main [role=group], main fieldset")].filter((e) => /Animación de inicio/.test(e.innerText + e.ariaLabel)).at(-1).querySelectorAll("button")[${label}].click()`);
+  const reopen = async () => { await cdp("Page.navigate", { url: page }); await sleep(700); };
+  await reopen(); assert.equal(await splash(), true);
+  assert.ok(await js(`document.querySelector(".splash-scene").width >= Math.floor(Math.min(2560, innerWidth * devicePixelRatio))`), "la escena se dibuja con menos píxeles que la pantalla");
+  assert.equal(await js(`document.querySelectorAll(".splash-logo svg").length`), 11);
+  await click("Continuar"); await login("admin"); await sleep(300); assert.equal(await splash(), false);
+  await click("Configuración", "nav"); await click("Apariencia", "main"); await click("Ver ahora", "main"); await sleep(300); assert.equal(await splash(), true);
+  await sleep(6500); assert.equal(await splash(), false); assert.equal(await text("main h1"), "Configuración");
+  await introSeg(1); await sleep(200); assert.equal((await db()).appSettings.intro, "off"); await reopen(); assert.equal(await splash(), false);
+  await login("admin"); await click("Configuración", "nav"); await click("Apariencia", "main"); await introSeg(0); await sleep(200); assert.equal((await db()).appSettings.intro, "on");
+
   // Con las animaciones apagadas no queda ninguna y la app sigue respondiendo
   await click("Configuración", "nav"); await click("Apariencia", "main"); await click("Desactivadas", "main"); await click("Mesas", "nav");
-  assert.equal(await js("document.getAnimations().length"), 0);
+  assert.equal(await js("document.getAnimations().length"), 0); assert.ok(await js(`!!document.querySelector(".cup-mini")`));
   await click("Configuración", "nav"); await click("Apariencia", "main"); await click("Activadas", "main");
 
   // Una tarifa rara se ajusta sola y un precio raro no se guarda
@@ -269,7 +337,9 @@ try {
   const lines = (await js(`document.querySelector("dialog pre").textContent`)).split("\n");
   assert.ok(lines.some((l) => l.includes("$4.800 -20%")) && lines.every((l) => l.length <= 32), lines.join("\n")); await noPrint();
   s = await db(); assert.equal(s.sales.at(-1).total, fair); const expected = 50000 + s.sales.reduce((a, x) => a + x.total, 0);
-  await click("Caja", "nav"); await click("Cerrar caja"); await type("dialog input", expected - 500); await shot("11-cerrar-caja");
+  await click("Caja", "nav"); await click("Cerrar caja");
+  for (const [w, hgt] of [[390, 844], [1440, 900]]) { await size(w, hgt); await sleep(400); assert.deepEqual(await audit(), [], `billetes a ${w}`); }
+  await type("dialog .cash-total", expected - 500); await shot("11-cerrar-caja");
   assert.equal(pesos(await text("dialog .bill:last-of-type dd")), -500);
   await click("Siguiente", "dialog"); await click("Cerrar caja", "dialog"); await noPrint(); await shot("12-turnos");
   s = await db(); assert.equal(s.currentCashRegisterId, null); assert.equal(s.cashRegisters[0].final_cash, expected - 500);
@@ -280,7 +350,7 @@ try {
   assert.equal(await js(`[...document.querySelectorAll("nav button")].some((b) => b.innerText.includes("Config"))`), false);
 
   // El empleado abre caja contando a ciegas: sin cifra del sistema y sin poder saltarse nada
-  await click("Caja", "nav"); await type("form input", 40000); await click("Siguiente"); await shot("15-conteo-a-ciegas");
+  await click("Caja", "nav"); await type("form .cash-total", 40000); await click("Siguiente"); await shot("15-conteo-a-ciegas");
   assert.ok(!(await text(".list--count")).includes("sistema"));
   await click("Abrir caja", "form"); assert.equal((await db()).currentCashRegisterId, null);
   s = await db(); for (let i = 0; i < s.products.length; i++) await type(`.list--count > :nth-child(${i + 1}) input`, s.products[i].stock - (i === 0 ? 3 : 0));
@@ -325,7 +395,7 @@ try {
   await setFile(join(profile, "mala.json")); assert.equal((await db()).notifications.length, saved.notifications.length + 1);
   await setFile(copyFile); s = await db();
   assert.equal(s.logs.at(-1).action, "backup_restore"); assert.deepEqual(s.logs.slice(0, -1), saved.logs); assert.equal(s.currentUserId, null);
-  for (const k of ["sales", "sessions", "cashRegisters", "products", "tables", "users", "notifications"]) assert.deepEqual(s[k], saved[k], k);
+  for (const k of ["sales", "sessions", "cashRegisters", "tournaments", "products", "tables", "users", "notifications"]) assert.deepEqual(s[k], saved[k], k);
 
   // Un año de historial (90.000 movimientos): abre y responde
   const year = Array.from({ length: 90000 }, (_, i) => ({ id: "y" + i, action: "pause_table", description: "Mesa pausada: Mesa 1, con 00:34:10 de juego", user_id: "x", user_name: "Camila Rojas", review: false, metadata: {}, created_at: new Date(1.7e12 + i * 350e3).toISOString() }));

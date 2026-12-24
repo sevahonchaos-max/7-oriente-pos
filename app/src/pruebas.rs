@@ -41,3 +41,61 @@ fn claves() {
     assert!(crate::datos::check_password(&stored, "mi clave") && !crate::datos::check_password(&stored, "otra"));
     assert!(!crate::datos::check_password("mi clave", "mi clave")); // una clave sin proteger nunca vale
 }
+
+/// Dibuja la boleta en un papel de 72 mm a 203 ppp y mira los puntos: nada se corta y el logo queda centrado.
+#[test]
+fn boleta_en_papel_termico() {
+    use crate::imprimir::{LOGO, Paper, draw};
+    use windows_sys::Win32::Graphics::Gdi::*;
+    let (w, h) = (576i32, 600i32);
+    for cols in [35usize, 32] {
+        let rule = "=".repeat(cols);
+        let cash = format!("Efectivo inicial{:>1$}", "$76.000", cols - 16);
+        // SAFETY: `bits` apunta a w*h puntos de 32 bits hasta que se borra el mapa.
+        let px: Vec<u32> = unsafe {
+            let dc = CreateCompatibleDC(std::ptr::null_mut());
+            let mut info: BITMAPINFO = std::mem::zeroed();
+            info.bmiHeader = BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..std::mem::zeroed() };
+            let mut bits = std::ptr::null_mut();
+            let map = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+            let old = SelectObject(dc, map as _);
+            PatBlt(dc, 0, 0, w, h, WHITENESS);
+            draw(dc, &Paper { width: w, height: h, dpi: 203 }, &[&rule, &cash]);
+            GdiFlush();
+            let px = std::slice::from_raw_parts(bits as *const u32, (w * h) as usize).iter().map(|p| p & 0xFF_FFFF).collect();
+            SelectObject(dc, old);
+            DeleteObject(map as _);
+            DeleteDC(dc);
+            px
+        };
+        let ink = |top: i32, bottom: i32| (0..w).filter(|x| (top..bottom).any(|y| px[(y * w + x) as usize] == 0)).collect::<Vec<_>>();
+        let logo_end = 23 + i32::from_le_bytes(LOGO[22..26].try_into().unwrap());
+        let (logo, text) = (ink(0, logo_end), ink(logo_end + 10, h));
+        let (left, right) = (text[0], w - text[text.len() - 1]);
+        let step = if cols == 35 { 535 / 35 } else { 367 / 32 };
+        assert!(left < step && text[text.len() - 1] < step * cols as i32 && right > 0, "texto de {left} a {}", w - right);
+        let centre = (logo[0] + logo[logo.len() - 1]) / 2;
+        assert!((centre - step * cols as i32 / 2).abs() <= 4, "logo centrado en {centre}");
+        let black = px[..(w * logo_end) as usize].iter().filter(|p| **p == 0).count();
+        assert!(black * 100 < (306 * 267) * 30, "el logo sale como una mancha");
+        assert!(px.iter().all(|p| *p == 0 || *p == 0xFF_FFFF), "hay grises");
+        if let Ok(dir) = std::env::var("BOLETA_7O") {
+            let mut out = format!("P5 {w} {h} 255\n").into_bytes();
+            out.extend(px.iter().map(|p| *p as u8));
+            std::fs::write(format!("{dir}/papel-{cols}.pgm"), out).unwrap();
+        }
+    }
+}
+
+#[test]
+fn billetes_suman_el_efectivo() {
+    let state = json!({ "currentCashRegisterId": null, "products": [] });
+    let open = |cash: i64, detail: Value| {
+        let args = [json!({ "initialCash": cash, "cashDetail": detail, "inventorySnapshot": [] })];
+        crate::permisos::check(&state, &json!({ "id": "u", "role": "empleado" }), "openCashRegister", &args, 0)
+    };
+    assert!(open(9000, json!([{ "value": 1000, "count": 5 }, { "value": 2000, "count": 2 }])).is_ok());
+    assert!(open(9000, json!([])).is_ok());
+    assert!(open(9000, json!([{ "value": 1000, "count": 5 }])).is_err());
+    assert!(open(3000, json!([{ "value": 3000, "count": 1 }])).is_err());
+}

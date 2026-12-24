@@ -2,7 +2,7 @@
 
 use crate::datos::{self, Db, Opened, RECORDS};
 use crate::logica::{self, Env};
-use crate::{Res, VERSION, permisos};
+use crate::{Res, VERSION, permisos, torneos};
 use chrono::{Local, Utc};
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
@@ -37,14 +37,14 @@ fn seed() -> Value {
         "tables": [table(1), table(2), table(3), table(4)],
         "sessions": [], "reservations": [], "schedules": [], "products": [], "sales": [],
         "printSettings": { "open_cash": "ask", "close_cash": "ask", "start_table": "ask", "pay_table": "ask", "direct_sale": "ask", "migrate_table": "ask" },
-        "logs": [],
+        "logs": [], "tournaments": [],
         "appSettings": { "theme": "dark", "primary_color": "#1F7A54", "accent_color": "#C08A2E", "secondary_color": "#4A362B", "ticket_width": "80mm" }
     })
 }
 
 /// Completa ajustes que falten y cambia las claves escritas por su huella.
 fn normalize(state: &mut Value) {
-    let mut settings = json!({ "printer_method": "direct", "printer_baud": 9600, "printer_cut": true, "printer_drawer": true });
+    let mut settings = json!({ "printer_method": "system", "printer_baud": 9600, "printer_cut": true, "printer_drawer": true });
     if let (Some(s), Some(own)) = (settings.as_object_mut(), state["appSettings"].as_object()) {
         s.extend(own.clone());
         // El violeta era el valor de fábrica anterior; un color elegido a mano se respeta.
@@ -205,6 +205,11 @@ impl App {
             "abrir" => self.unlock(body["password"].as_str().unwrap_or_default()),
             _ if self.db.is_none() => Err("Los datos están bloqueados".into()),
             "accion" => self.act(body["name"].as_str().unwrap_or_default(), body["args"].as_array().map_or(&[], Vec::as_slice)),
+            "imprimir" => self.user().ok_or("Vuelve a entrar con tu clave".into()).and_then(|_| {
+                let lines: Vec<&str> = body["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                let file = cfg!(feature = "prueba").then(|| self.downloads.join("boleta.pdf"));
+                crate::imprimir::ticket(&lines, file.as_deref()).map(|()| json!({}))
+            }),
             "copia" => self.backup(),
             "restaurar" => self.restore(body["text"].as_str().unwrap_or_default(), body["name"].as_str().unwrap_or_default()),
             #[cfg(feature = "prueba")]
@@ -254,7 +259,7 @@ impl App {
         };
 
         // Los únicos registros que una acción puede tocar: los nuevos, la última línea del
-        // historial, las cuentas abiertas y la caja en curso.
+        // historial, las cuentas abiertas, la caja en curso y los torneos en juego.
         let lens: Vec<usize> = (0..RECORDS.len()).map(|l| self.len(l)).collect();
         let mut live: Vec<(usize, usize, Value)> = vec![];
         for (l, list) in RECORDS.iter().enumerate() {
@@ -269,7 +274,8 @@ impl App {
             uid: &mut uid,
             verify: &datos::check_password,
         };
-        let reply = logica::run(&mut self.state, name, &args, &mut env)?;
+        let act = if torneos::ACTIONS.contains(&name) { torneos::run } else { logica::run };
+        let reply = act(&mut self.state, name, &args, &mut env)?;
         let mut out = reply.body;
         if !reply.changed {
             return Ok(Value::Object(out));
@@ -336,6 +342,9 @@ impl App {
     fn restore(&mut self, text: &str, name: &str) -> Res<Value> {
         let user = self.admin()?;
         let mut state = serde_json::from_str::<Value>(text).ok().map(|mut v| v["state"].take()).unwrap_or_default();
+        if state["tournaments"].is_null() {
+            state["tournaments"] = json!([]); // copia anterior a los torneos
+        }
         let lists = ["users", "tables", "products", "schedules", "reservations", "notifications"];
         let whole = RECORDS.iter().chain(&lists).all(|l| state[*l].is_array())
             && state["printSettings"].is_object()

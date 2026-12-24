@@ -17,7 +17,7 @@ use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData};
 
 /// Listas que crecen sin límite: se guardan registro a registro. Solo agregan o reemplazan en su lugar.
-pub const RECORDS: [&str; 4] = ["logs", "sales", "sessions", "cashRegisters"];
+pub const RECORDS: [&str; 5] = ["logs", "sales", "sessions", "cashRegisters", "tournaments"];
 
 const ROUNDS: NonZeroU32 = NonZeroU32::new(600_000).unwrap();
 

@@ -4,10 +4,12 @@
 mod actualizar;
 mod api;
 mod datos;
+mod imprimir;
 #[path = "../../referencia/rust/logica-rs/src/port.rs"]
 #[allow(dead_code)] // `dispatch` y `bill` son la entrada de la comparación con el original
 mod logica;
 mod permisos;
+mod torneos;
 #[cfg(test)]
 mod pruebas;
 
@@ -31,8 +33,8 @@ pub const VERSION: &str = env!("VERSION_7O");
 pub static READY: OnceLock<String> = OnceLock::new();
 
 const PAGE: &str = include_str!("../interfaz.html");
-/// Las opciones propias de wry, más la impresión sin ventana de confirmación.
-const BROWSER: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --kiosk-printing";
+/// Las opciones propias de wry.
+const BROWSER: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -126,6 +128,7 @@ fn start() -> Res<()> {
                         app.lock().unwrap_or_else(|e| e.into_inner()).handle(path, &body).to_string().into_bytes().into(),
                     )
                 }
+                None if request.uri().path() == "/logo.bmp" => reply("image/bmp", imprimir::LOGO.into()),
                 None => reply("text/html; charset=utf-8", PAGE.as_bytes().into()),
             }
         })

@@ -195,7 +195,7 @@ fn cut(s: &str, len: usize) -> String {
 }
 
 fn width(state: &Value) -> usize {
-    if state["appSettings"]["ticket_width"] == "58mm" { 32 } else { 42 }
+    if state["appSettings"]["ticket_width"] == "58mm" { 32 } else { 35 }
 }
 
 struct Ticket {
@@ -239,6 +239,12 @@ impl Ticket {
         };
         let space = self.width.saturating_sub(units(&left) + r).max(1);
         self.lines.push(format!("{left}{}{right}", " ".repeat(space)));
+    }
+    fn bills(&mut self, detail: &Value) {
+        for row in detail.as_array().into_iter().flatten() {
+            let value = f(&row["value"]);
+            self.pair(&format!("{} x {}", text(&row["count"]), money(value)), &money(value * f(&row["count"])));
+        }
     }
     fn count(&mut self, title: &str, snapshot: &Value) {
         self.rule('-');
@@ -531,7 +537,9 @@ fn schedule_text(s: &Value) -> String {
 fn setting_label(key: &str) -> &str {
     match key {
         "theme" => "tema",
+        "sidebar" => "barra lateral",
         "motion" => "animaciones",
+        "intro" => "animación de inicio",
         "primary_color" => "color de botones",
         "accent_color" => "color de detalles",
         "secondary_color" => "color de avisos",
@@ -663,7 +671,7 @@ pub fn run(state: &mut Value, action: &str, args: &[Value], env: &mut Env) -> Re
             let user = need(state, "users", actor)?.clone();
             let register = json!({
                 "id": (env.uid)(), "status": "open", "opened_at": now, "opened_by": actor,
-                "initial_cash": p["initialCash"], "initial_inventory_snapshot": p["inventorySnapshot"],
+                "initial_cash": p["initialCash"], "initial_cash_detail": p["cashDetail"], "initial_inventory_snapshot": p["inventorySnapshot"],
                 "closed_at": null, "closed_by": null, "final_cash": null, "final_inventory_snapshot": null,
                 "users_involved": [actor], "notes": or(&p["notes"], &json!(""))
             });
@@ -673,6 +681,7 @@ pub fn run(state: &mut Value, action: &str, args: &[Value], env: &mut Env) -> Re
             log_count(state, env, &p["inventorySnapshot"], "abrir", actor)?;
 
             let mut t = Ticket::new(state, "open_cash", event_label("open_cash"));
+            t.bills(&p["cashDetail"]);
             t.pair("Efectivo inicial", &price(&p["initialCash"]));
             t.count("Inventario inicial", &p["inventorySnapshot"]);
             return Ok(with_ticket(t.finish(&now, &user)));
@@ -706,7 +715,7 @@ pub fn run(state: &mut Value, action: &str, args: &[Value], env: &mut Env) -> Re
                 "cashRegisters",
                 &id,
                 &json!({
-                    "status": "closed", "closed_at": now, "closed_by": actor, "final_cash": p["finalCash"], "final_inventory_snapshot": p["inventorySnapshot"]
+                    "status": "closed", "closed_at": now, "closed_by": actor, "final_cash": p["finalCash"], "final_cash_detail": p["cashDetail"], "final_inventory_snapshot": p["inventorySnapshot"]
                 }),
             );
             state["currentCashRegisterId"] = Value::Null;
@@ -734,6 +743,7 @@ pub fn run(state: &mut Value, action: &str, args: &[Value], env: &mut Env) -> Re
             t.pair("Efectivo inicial", &money(initial));
             t.pair("Ventas del turno", &money(sales));
             t.pair("Efectivo esperado", &money(expected));
+            t.bills(&p["cashDetail"]);
             t.pair("Efectivo contado", &money(counted));
             t.pair("Diferencia", &money(diff));
             t.rule('-');

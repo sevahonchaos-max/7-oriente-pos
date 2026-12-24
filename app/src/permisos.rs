@@ -72,6 +72,16 @@ fn cart(v: &Value) -> Res<()> {
     Ok(())
 }
 
+/// Billetes y monedas contados. Son opcionales, pero si vienen deben sumar el efectivo.
+fn bills(v: &Value, cash: i64) -> Res<Value> {
+    let rows: Vec<(i64, i64)> = v.as_array().into_iter().flatten().map(|r| Ok((whole(&r["value"])?, whole(&r["count"])?))).collect::<Res<_>>()?;
+    let known = rows.iter().all(|(value, _)| [20000, 10000, 5000, 2000, 1000, 500, 100, 50].contains(value));
+    if !rows.is_empty() && (!known || rows.iter().map(|(value, n)| value * n).sum::<i64>() != cash) {
+        return Err("Los billetes y monedas no suman el efectivo".into());
+    }
+    Ok(rows.iter().map(|(value, n)| json!({ "value": value, "count": n })).collect())
+}
+
 /// El conteo debe traer todos los productos; el nombre se toma del inventario, no de la pantalla.
 fn count(state: &Value, v: &Value) -> Res<Value> {
     let rows = state["products"].as_array().into_iter().flatten().map(|p| {
@@ -123,7 +133,8 @@ pub fn check(state: &Value, user: &Value, action: &str, args: &[Value], now: i64
         "closeCashRegister" if !register_open => return Err("La caja ya está cerrada".into()),
         "openCashRegister" | "closeCashRegister" => {
             let cash = if action == "openCashRegister" { "initialCash" } else { "finalCash" };
-            out[0] = json!({ cash: whole(&arg(0)[cash])?, "inventorySnapshot": count(state, &arg(0)["inventorySnapshot"])? });
+            let total = whole(&arg(0)[cash])?;
+            out[0] = json!({ cash: total, "cashDetail": bills(&arg(0)["cashDetail"], total)?, "inventorySnapshot": count(state, &arg(0)["inventorySnapshot"])? });
         }
         "adjustStock" => {
             has(state, "products", arg(0))?;
@@ -182,6 +193,7 @@ pub fn check(state: &Value, user: &Value, action: &str, args: &[Value], now: i64
         }
         "deleteUser" if arg(0) == me => return Err("No puedes eliminar tu propio usuario".into()),
         "deleteUser" => drop(has(state, "users", arg(0))?),
+        name if crate::torneos::ACTIONS.contains(&name) => {} // se validan en torneos.rs
         "setClientMode" => return Ok(args.to_vec()),
         "markReviewed" | "setRateMode" | "updatePrintSetting" | "updateAppSettings" => {}
         _ => return Err("Acción desconocida".into()),
