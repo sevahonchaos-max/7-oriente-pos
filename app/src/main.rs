@@ -135,6 +135,7 @@ fn start() -> Res<()> {
                     )
                 }
                 None if request.uri().path() == "/logo.bmp" => reply("image/bmp", imprimir::LOGO.into()),
+                None if request.uri().path() == "/redes.bmp" => reply("image/bmp", imprimir::SOCIAL.into()),
                 None => reply("text/html; charset=utf-8", PAGE.as_bytes().into()),
             }
         })

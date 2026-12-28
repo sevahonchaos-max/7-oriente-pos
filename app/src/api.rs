@@ -254,7 +254,7 @@ impl App {
             "imprimir" => self.user().ok_or("Vuelve a entrar con tu clave".into()).and_then(|_| {
                 let lines: Vec<&str> = body["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
                 let file = cfg!(feature = "prueba").then(|| self.downloads.join("boleta.pdf"));
-                crate::imprimir::ticket(&lines, file.as_deref()).map(|()| json!({}))
+                crate::imprimir::ticket(&lines, body["social"] == true, file.as_deref()).map(|()| json!({}))
             }),
             "copia" => self.backup(),
             "celular" => self.phone(body["on"].as_bool()),

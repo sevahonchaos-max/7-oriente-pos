@@ -108,7 +108,7 @@ try {
   await click("Siguiente"); assert.match(await text("main"), /No hay productos que contar/); await click("Abrir caja", "form"); await sleep(200);
   const slip = (await js(`document.querySelector("dialog pre").textContent`)).split("\n");
   assert.ok(slip.some((l) => /^3 x \$20\.000 +\$60\.000$/.test(l)) && slip.some((l) => /^Efectivo inicial +\$76\.000$/.test(l)) && slip.every((l) => l.length <= 35), slip.join("\n"));
-  assert.ok(await js(`document.querySelector(".ticket img").naturalWidth`) === 306);
+  assert.ok(await js(`document.querySelector(".ticket img").naturalWidth`) === 306); assert.ok(!(await js(`!!document.querySelector(".ticket .social")`)), "la caja no lleva redes");
   await click("Imprimir", "#root dialog"); for (let i = 0; i < 40 && !existsSync(join(profile, "datos/boleta.pdf")); i++) await sleep(100);
   assert.ok(existsSync(join(profile, "datos/boleta.pdf")), "no se imprimió"); if (shots) { await sleep(1500); copyFileSync(join(profile, "datos/boleta.pdf"), join(shots, "boleta.pdf")); }
   assert.deepEqual((await db()).cashRegisters[0].initial_cash_detail.map((b) => b.value * b.count), [60000, 10000, 5000, 1000]);
@@ -339,7 +339,7 @@ try {
   // Cerrar turno
   await click("Mesas", "nav"); await click("Cobrar", ".tcard:nth-child(1)"); await js(`document.querySelector("dialog .btn-big").click()`); await sleep(1300);
   const lines = (await js(`document.querySelector("dialog pre").textContent`)).split("\n");
-  assert.ok(lines.some((l) => l.includes("$4.800 -20%")) && lines.every((l) => l.length <= 32), lines.join("\n")); await noPrint();
+  assert.ok(lines.some((l) => l.includes("$4.800 -20%")) && lines.every((l) => l.length <= 32), lines.join("\n")); assert.equal(await js(`document.querySelector(".ticket .social").naturalWidth`), 352); await js(`document.querySelector(".ticket .social").scrollIntoView()`); await shot("70-boleta-redes"); await noPrint();
   s = await db(); assert.equal(s.sales.at(-1).total, fair); const expected = 50000 + s.sales.reduce((a, x) => a + x.total, 0);
   await click("Caja", "nav"); await click("Cerrar caja");
   for (const [w, hgt] of [[390, 844], [1440, 900]]) { await size(w, hgt); await sleep(400); assert.deepEqual(await audit(), [], `billetes a ${w}`); }

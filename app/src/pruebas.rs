@@ -48,7 +48,7 @@ fn boleta_en_papel_termico() {
     use crate::imprimir::{Paper, draw};
     use windows_sys::Win32::Graphics::Gdi::*;
     let (w, h) = (576i32, 600i32);
-    for cols in [35usize, 32] {
+    for (cols, social) in [(35usize, true), (32, true), (35, false)] {
         let rule = "=".repeat(cols);
         let cash = format!("Efectivo inicial{:>1$}", "$76.000", cols - 16);
         // SAFETY: `bits` apunta a w*h puntos de 32 bits hasta que se borra el mapa.
@@ -60,7 +60,7 @@ fn boleta_en_papel_termico() {
             let map = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
             let old = SelectObject(dc, map as _);
             PatBlt(dc, 0, 0, w, h, WHITENESS);
-            draw(dc, &Paper { width: w, height: h, dpi: 203 }, &["27/12/2026 19:30", &rule, &cash]);
+            draw(dc, &Paper { width: w, height: h, dpi: 203 }, &["27/12/2026 19:30", &rule, &cash], social);
             GdiFlush();
             let px = std::slice::from_raw_parts(bits as *const u32, (w * h) as usize).iter().map(|p| p & 0xFF_FFFF).collect();
             SelectObject(dc, old);
@@ -72,19 +72,25 @@ fn boleta_en_papel_termico() {
         // Fecha, logo y texto, con 2 mm (15 puntos) de margen a la izquierda.
         let step = if cols == 35 { 14 } else { 11 };
         let (logo_top, logo_end) = (58, 330);
-        let (logo, text) = (ink(logo_top, logo_end), ink(350, h));
+        let (logo, text) = (ink(logo_top, logo_end), ink(350, 395));
         let (left, right) = (text[0], text[text.len() - 1]);
         assert!(!ink(0, 50).is_empty(), "falta la fecha arriba");
         assert!(left >= 15 && right < 15 + step * cols as i32 && right < w - 15, "texto de {left} a {right}");
         let centre = (logo[0] + logo[logo.len() - 1]) / 2;
         assert!((centre - 15 - step * cols as i32 / 2).abs() <= 4, "logo centrado en {centre}");
+        let foot = ink(405, h); // las redes, bajo la última línea, enteras y centradas, o nada
+        assert_eq!(!foot.is_empty(), social);
+        if social {
+            let (l, r) = (foot[0], foot[foot.len() - 1]);
+            assert!(l >= 15 && r - l == 328 && ((l + r) / 2 - 15 - step * cols as i32 / 2).abs() <= 3, "redes de {l} a {r}");
+        }
         let black = px[..(w * logo_end) as usize].iter().filter(|p| **p == 0).count();
         assert!(black * 100 < (306 * 267) * 30, "el logo sale como una mancha");
         assert!(px.iter().all(|p| *p == 0 || *p == 0xFF_FFFF), "hay grises");
         if let Ok(dir) = std::env::var("BOLETA_7O") {
             let mut out = format!("P5 {w} {h} 255\n").into_bytes();
             out.extend(px.iter().map(|p| *p as u8));
-            std::fs::write(format!("{dir}/papel-{cols}.pgm"), out).unwrap();
+            std::fs::write(format!("{dir}/papel-{cols}-{social}.pgm"), out).unwrap();
         }
     }
 }

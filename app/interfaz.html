@@ -444,6 +444,7 @@ body:has(.splash:not(.leaving)) .login > * { animation-play-state: paused; }
 
 .ticket { padding: 16px; background: #fff; color: #000; border-radius: var(--r); overflow-x: auto; }
 .ticket img { display: block; width: 96px; height: 84px; margin: 0 auto 8px; }
+.ticket .social { width: 220px; height: 25px; margin: 8px auto 0; }
 .ticket pre { width: max-content; margin: 0 auto; font: 12px/1.35 Consolas, "Courier New", monospace; }
 
 @media (max-width: 1180px) {
@@ -878,6 +879,8 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
   }
   var LOGO_COLOR_DATA_URL = "data:image/svg+xml," + encodeURIComponent(logoSvg(Object.keys(LOGO_PATHS)));
   var LOGO_ON_WHITE = "data:image/svg+xml," + encodeURIComponent(logoSvg(Object.keys(LOGO_PATHS), "#181A18"));
+  var SOCIAL_PAPER = "/redes.bmp"; // Instagram, Facebook y @7oriente_pool
+  function hasSocial(ticket) { return ticket.eventKey !== "open_cash" && ticket.eventKey !== "close_cash"; }
   var LOGO_PAPER = "/logo.bmp"; // solo trazos, el mismo que sale impreso
 
 
@@ -1743,6 +1746,13 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
         bytes.push(0x0A); // LF
       }
 
+      // GS v 0: la imagen, de arriba abajo; en el BMP las filas van al revés y un 1 ya es negro
+      if (options.social) {
+        var view = new DataView(options.social), at = view.getUint32(10, true), rowBytes = view.getInt32(18, true) / 8, rows = view.getInt32(22, true);
+        bytes.push(0x0A, 0x1D, 0x76, 0x30, 0, rowBytes, 0, rows, 0);
+        for (var y = rows - 1; y >= 0; y--) for (var x = 0; x < rowBytes; x++) bytes.push(view.getUint8(at + y * rowBytes + x));
+      }
+
       // Avance de 4 líneas para que el ticket supere la cuchilla
       bytes.push(0x0A, 0x0A, 0x0A, 0x0A);
 
@@ -1893,7 +1903,8 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
     }
 
     async function printTicket(ticket, options) {
-      var bytes = buildEscPosBytes(ticket, options);
+      var social = hasSocial(ticket) ? await (await fetch(SOCIAL_PAPER)).arrayBuffer() : null;
+      var bytes = buildEscPosBytes(ticket, Object.assign({ social: social }, options));
       await sendData(bytes);
       return true;
     }
@@ -1943,7 +1954,7 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
   // La dibuja el programa en la impresora predeterminada de Windows (imprimir.rs).
   async function systemPrint(ticket) {
     try {
-      var reply = await (await fetch("/api/imprimir", { method: "POST", body: JSON.stringify({ lines: ticket.lines }) })).json();
+      var reply = await (await fetch("/api/imprimir", { method: "POST", body: JSON.stringify({ lines: ticket.lines, social: hasSocial(ticket) }) })).json();
       if (reply.error) throw new Error(reply.error);
     } catch (err) {
       toastStore.push("No se imprimió la boleta: " + err.message, "danger");
@@ -1999,7 +2010,8 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
       h("div", { className: "stack" },
         h("div", { className: "ticket" },
           h("img", { src: LOGO_PAPER, alt: "7 Oriente" }),
-          h("pre", null, props.ticket.lines.join("\n"))
+          h("pre", null, props.ticket.lines.join("\n")),
+          hasSocial(props.ticket) ? h("img", { className: "social", src: SOCIAL_PAPER, alt: "Instagram y Facebook: @7oriente_pool" }) : null
         ),
         h("p", { className: "muted" }, "Sale por: " + (direct ? "impresora directa" : "impresión de Windows")),
         h("div", { className: "actions" },

@@ -10,6 +10,8 @@ use windows_sys::Win32::Storage::Xps::{DOCINFOW, EndDoc, EndPage, StartDocW, Sta
 
 /// De un bit por punto: en papel térmico los grises y los rellenos salen como una mancha.
 pub const LOGO: &[u8] = include_bytes!("../logo.bmp");
+/// Instagram, Facebook y el nombre del salón. Mide 352 puntos: cabe justo en el rollo de 58 mm.
+pub const SOCIAL: &[u8] = include_bytes!("../redes.bmp");
 
 pub struct Paper {
     pub width: i32,
@@ -27,7 +29,7 @@ fn default_printer() -> Res<Vec<u16>> {
 }
 
 /// Con `file`, imprime a un PDF: así la prueba nunca gasta papel.
-pub fn ticket(lines: &[&str], file: Option<&Path>) -> Res<()> {
+pub fn ticket(lines: &[&str], social: bool, file: Option<&Path>) -> Res<()> {
     let printer = if file.is_some() { wide("Microsoft Print to PDF") } else { default_printer()? };
     let (title, file) = (wide("Boleta 7 Oriente"), file.map(|f| wide(&f.to_string_lossy())));
     // SAFETY: los textos terminan en cero y viven hasta EndDoc; `dc` se libera una sola vez, al final.
@@ -51,7 +53,7 @@ pub fn ticket(lines: &[&str], file: Option<&Path>) -> Res<()> {
             };
             let started = StartPage(dc) > 0;
             if started {
-                draw(dc, &paper, lines);
+                draw(dc, &paper, lines, social);
             }
             started && EndPage(dc) > 0 && EndDoc(dc) > 0
         };
@@ -64,7 +66,7 @@ pub fn ticket(lines: &[&str], file: Option<&Path>) -> Res<()> {
 ///
 /// # Safety
 /// `dc` debe ser válido.
-pub unsafe fn draw(dc: HDC, paper: &Paper, lines: &[&str]) {
+pub unsafe fn draw(dc: HDC, paper: &Paper, lines: &[&str], social: bool) {
     let mm = |n: i32| n * paper.dpi * 10 / 254;
     let cols = lines.iter().map(|l| l.encode_utf16().count()).max().unwrap_or(1).max(1) as i32;
     // La térmica imprime menos de lo que declara Windows: 67 mm sin margen cortaba el último dígito.
@@ -72,12 +74,18 @@ pub unsafe fn draw(dc: HDC, paper: &Paper, lines: &[&str]) {
     let x = mm(2).min((paper.width - step * cols) / 2).max(0);
     let mut y = mm(3);
 
-    let int = |at: usize| i32::from_le_bytes([LOGO[at], LOGO[at + 1], LOGO[at + 2], LOGO[at + 3]]);
-    let (bits, w, h) = (int(10) as usize, int(18), int(22));
-    let info: Vec<i32> = (14..bits).step_by(4).map(int).collect(); // copia alineada de la cabecera y la paleta
-    let (dw, dh) = (w * paper.dpi / 203, h * paper.dpi / 203); // punto por punto en una térmica de 203 ppp
+    // Centra la imagen en `y` y devuelve su alto.
+    let image = |bmp: &[u8], y: i32| {
+        let int = |at: usize| i32::from_le_bytes([bmp[at], bmp[at + 1], bmp[at + 2], bmp[at + 3]]);
+        let (bits, w, h) = (int(10) as usize, int(18), int(22));
+        let info: Vec<i32> = (14..bits).step_by(4).map(int).collect(); // copia alineada de la cabecera y la paleta
+        let (dw, dh) = (w * paper.dpi / 203, h * paper.dpi / 203); // punto por punto en una térmica de 203 ppp
+        // SAFETY: `info` y `bmp` son un BMP completo de w x h.
+        unsafe { StretchDIBits(dc, x + (step * cols - dw) / 2, y, dw, dh, 0, 0, w, h, bmp[bits..].as_ptr().cast(), info.as_ptr().cast(), DIB_RGB_COLORS, SRCCOPY) };
+        dh
+    };
     let face = wide("Lucida Console");
-    // SAFETY: `info` y `LOGO` son un BMP completo de w x h; `face` termina en cero; `gaps` tiene un ancho por letra.
+    // SAFETY: `face` termina en cero; `gaps` tiene un ancho por letra.
     unsafe {
         let font = CreateFontW(
             -(step * 1000 / 602), step, 0, 0, FW_NORMAL as _, 0, 0, 0, DEFAULT_CHARSET as _, OUT_TT_PRECIS as _, CLIP_DEFAULT_PRECIS as _,
@@ -90,8 +98,7 @@ pub unsafe fn draw(dc: HDC, paper: &Paper, lines: &[&str]) {
         for (i, line) in lines.iter().enumerate() {
             // La primera línea es la fecha: va sobre el logo.
             if i == 1 {
-                StretchDIBits(dc, x + (step * cols - dw) / 2, y + mm(2), dw, dh, 0, 0, w, h, LOGO[bits..].as_ptr().cast(), info.as_ptr().cast(), DIB_RGB_COLORS, SRCCOPY);
-                y += dh + mm(5);
+                y += image(LOGO, y + mm(2)) + mm(5);
             }
             if y + row > paper.height {
                 EndPage(dc);
@@ -102,6 +109,14 @@ pub unsafe fn draw(dc: HDC, paper: &Paper, lines: &[&str]) {
             let gaps = vec![step; text.len()];
             ExtTextOutW(dc, x, y, 0, null(), text.as_ptr(), text.len() as u32, gaps.as_ptr());
             y += row;
+        }
+        if social {
+            if y + mm(8) > paper.height {
+                EndPage(dc);
+                StartPage(dc);
+                y = mm(1);
+            }
+            image(SOCIAL, y + mm(2));
         }
         SelectObject(dc, old);
         DeleteObject(font as _);
