@@ -53,16 +53,16 @@ pub fn bill(state: Value, table: Value, at: f64) -> Result<Value, String> {
 
 // ---------------------------------------------------------------- valores
 
-fn f(v: &Value) -> f64 {
+pub fn f(v: &Value) -> f64 {
     v.as_f64().unwrap_or(0.0)
 }
 
 /// Un entero se escribe sin decimales, como en JavaScript.
-fn num(n: f64) -> Value {
+pub fn num(n: f64) -> Value {
     if n.fract() == 0.0 && n.abs() < 9e15 { json!(n as i64) } else { json!(n) }
 }
 
-fn text(v: &Value) -> String {
+pub fn text(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         Value::Number(_) => match num(f(v)) {
@@ -87,11 +87,11 @@ fn same(a: &Value, b: &Value) -> bool {
     if a.is_number() && b.is_number() { f(a) == f(b) } else { a == b }
 }
 
-fn list<'a>(state: &'a Value, name: &str) -> &'a [Value] {
+pub fn list<'a>(state: &'a Value, name: &str) -> &'a [Value] {
     state[name].as_array().map_or(&[], Vec::as_slice)
 }
 
-fn push(state: &mut Value, name: &str, item: Value) -> Res<()> {
+pub fn push(state: &mut Value, name: &str, item: Value) -> Res<()> {
     state[name].as_array_mut().ok_or_else(|| format!("Falta la lista {name}"))?.push(item);
     Ok(())
 }
@@ -100,7 +100,7 @@ fn index(state: &Value, name: &str, id: &Value) -> Option<usize> {
     list(state, name).iter().position(|e| e["id"] == *id)
 }
 
-fn find<'a>(state: &'a Value, name: &str, id: &Value) -> Option<&'a Value> {
+pub fn find<'a>(state: &'a Value, name: &str, id: &Value) -> Option<&'a Value> {
     index(state, name, id).map(|i| &state[name][i])
 }
 
@@ -109,7 +109,7 @@ fn need<'a>(state: &'a Value, name: &str, id: &Value) -> Res<&'a Value> {
 }
 
 /// `Object.assign` sobre el elemento con ese id.
-fn update(state: &mut Value, name: &str, id: &Value, patch: &Value) {
+pub fn update(state: &mut Value, name: &str, id: &Value, patch: &Value) {
     if let Some(i) = index(state, name, id) {
         assign(&mut state[name][i], patch);
     }
@@ -135,7 +135,7 @@ fn or<'a>(v: &'a Value, other: &'a Value) -> &'a Value {
 
 // ---------------------------------------------------------------- formatos
 
-fn iso(ms: i64) -> String {
+pub fn iso(ms: i64) -> String {
     Utc.timestamp_millis_opt(ms).single().unwrap_or_default().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
@@ -153,7 +153,7 @@ fn js_round(n: f64) -> f64 {
     (n + 0.5).floor()
 }
 
-fn money(n: f64) -> String {
+pub fn money(n: f64) -> String {
     let n = js_round(n) as i64;
     let digits = n.unsigned_abs().to_string();
     let mut out = String::from(if n < 0 { "$-" } else { "$" });
@@ -262,8 +262,13 @@ impl Ticket {
         }
     }
     fn finish(mut self, at: &Value, user: &Value) -> Value {
+        // La fecha va arriba de todo, justo bajo el logo.
+        let d = local(millis(at) as i64);
+        let stamp = format!("{:02}/{:02}/{} {:02}:{:02}", d.day(), d.month(), d.year(), d.hour(), d.minute());
+        let head = self.lines.len();
+        self.center(&stamp);
+        self.lines[..=head].rotate_right(1);
         self.rule('-');
-        self.pair("Fecha", &date_time(at));
         if truthy(&user["full_name"]) {
             self.pair("Operario", &text(&user["full_name"]));
         }
@@ -362,6 +367,15 @@ fn table_bill(state: &Value, table: &Value, at: i64) -> Res<Value> {
     } else {
         segments(state, table, at)
     };
+    // Tiempo mínimo de juego: lo que falte se cobra a la última tarifa.
+    let mut parts = parts;
+    let missing = f(&state["appSettings"]["min_minutes"]) * 60.0 - seconds;
+    if missing > 0.0 {
+        match parts.last_mut() {
+            Some(p) => p["seconds"] = num(f(&p["seconds"]) + missing),
+            None => parts.push(json!({ "seconds": num(missing), "rate": num(effective), "pct": num(pct) })),
+        }
+    }
     // Se redondea cada tramo, no el total, para que las líneas sumen y la caja cuadre.
     let parts: Vec<Value> = parts
         .iter()
@@ -384,6 +398,91 @@ fn sales_of(state: &Value, register: &Value) -> f64 {
         .iter()
         .filter(|s| s["cash_register_id"] == *register)
         .fold(0.0, |sum, s| sum + f(&s["total"]))
+}
+
+/// Efectivo que entró a la caja en un turno. Una venta sin detalle de pago es toda en efectivo; una
+/// fiada cuenta en el turno en que se paga. Suma los ingresos y resta los retiros.
+pub fn cash_of(state: &Value, register: &Value) -> f64 {
+    let sales = list(state, "sales").iter().filter(|s| s[if truthy(&s["client_id"]) { "paid_register_id" } else { "cash_register_id" }] == *register);
+    let moves = find(state, "cashRegisters", register).and_then(|r| r["moves"].as_array()).into_iter().flatten();
+    sales.fold(0.0, |sum, s| sum + f(if s["payments"].is_null() { &s["total"] } else { &s["payments"]["cash"] }))
+        + moves.fold(0.0, |sum, m| sum + if m["kind"] == "in" { f(&m["amount"]) } else { -f(&m["amount"]) })
+}
+
+/// Cómo se pagó una venta: medios de pago, propina, mesero o cliente que queda debiendo.
+fn payment(state: &Value, total: f64, extra: &Value) -> Res<Value> {
+    if extra.is_null() {
+        return Ok(json!({}));
+    }
+    let mut out = extra.clone();
+    if let Some(parts) = extra["split"].as_array() {
+        let clients: Vec<&Value> = parts.iter().map(|p| &p["client_id"]).filter(|c| truthy(c)).collect();
+        for c in &clients {
+            need(state, "clients", c)?;
+        }
+        if parts.len() != 2 || clients.is_empty() || (clients.len() == 2 && clients[0] == clients[1]) {
+            return Err("Elige dos clientes distintos, o un cliente y un pago".into());
+        }
+        if truthy(&extra["tip"]) || parts.iter().any(|p| f(&p["amount"]) < 0.0 || f(&p["amount"]).fract() != 0.0 || !truthy(&p["client_id"]) && !["cash", "debit", "credit", "transfer"].contains(&text(&p["method"]).as_str())) {
+            return Err("Hay una parte de la división que no es válida".into());
+        }
+        let sum = parts.iter().fold(0.0, |sum, p| sum + f(&p["amount"]));
+        if sum != total {
+            return Err(format!("Las dos partes suman {} y la cuenta es {}", money(sum), money(total)));
+        }
+    } else if truthy(&extra["client_id"]) {
+        need(state, "clients", &extra["client_id"])?;
+        assign(&mut out, &json!({ "payments": { "cash": 0, "debit": 0, "credit": 0, "transfer": 0 }, "status": "open" }));
+    } else {
+        let paid = ["cash", "debit", "credit", "transfer"].iter().fold(0.0, |sum, k| sum + f(&extra["payments"][k]));
+        if paid != total + f(&extra["tip"]) {
+            return Err(format!("Los pagos suman {} y la cuenta es {}", money(paid), money(total + f(&extra["tip"]))));
+        }
+    }
+    if truthy(&extra["waiter_id"]) {
+        need(state, "waiters", &extra["waiter_id"])?;
+    }
+    Ok(out)
+}
+
+/// Guarda el cobro: una venta, o dos si se divide. Los productos van solo en la primera, para no contarlos dos veces.
+/// Devuelve a quién se cargó, para el historial y la boleta.
+fn record_sale(state: &mut Value, env: &mut Env, mut sale: Value, paid: &Value, place: &str) -> Res<String> {
+    let name = |state: &Value, id: &Value| find(state, "clients", id).map_or_else(String::new, |c| text(&c["name"]));
+    let Some(parts) = paid["split"].as_array() else {
+        assign(&mut sale, paid);
+        let who = if truthy(&paid["client_id"]) { format!("A cuenta de {}", name(state, &paid["client_id"])) } else { String::new() };
+        push(state, "sales", sale)?;
+        return Ok(who);
+    };
+    let group = sale["id"].clone();
+    let mut who = vec![];
+    for (i, p) in parts.iter().enumerate() {
+        let mut part = sale.clone();
+        let mut payments = json!({ "cash": 0, "debit": 0, "credit": 0, "transfer": 0 });
+        let label = if truthy(&p["client_id"]) {
+            part["client_id"] = p["client_id"].clone();
+            if f(&p["amount"]) > 0.0 {
+                part["status"] = json!("open");
+            }
+            name(state, &p["client_id"])
+        } else {
+            let method = text(&p["method"]);
+            payments[&method] = p["amount"].clone();
+            "pagado".into()
+        };
+        part["total"] = p["amount"].clone();
+        part["payments"] = payments;
+        part["group"] = group.clone();
+        part["ref"] = json!(format!("{place} (dividida)"));
+        if i > 0 {
+            part["id"] = json!((env.uid)());
+            part["items"] = json!([]);
+        }
+        who.push(format!("{label} {}", money(f(&p["amount"]))));
+        push(state, "sales", part)?;
+    }
+    Ok(format!("Dividida: {}", who.join(" / ")))
 }
 
 // ---------------------------------------------------------------- historial
@@ -409,7 +508,14 @@ fn price(v: &Value) -> String {
     money(f(v))
 }
 
-const PRODUCT: [Field; 5] = [
+const PRODUCT: [Field; 12] = [
+    ("code", "código", text),
+    ("subcategory", "subcategoría", text),
+    ("description", "descripción", text),
+    ("cost", "costo", price),
+    ("type", "tipo", |v| ["", "normal", "compuesto", "base"][f(v).clamp(0.0, 3.0) as usize].into()),
+    ("no_stock", "descuenta stock", |v| if truthy(v) { "no".into() } else { "sí".into() }),
+    ("components", "productos base", |v| v.as_array().map_or(0, Vec::len).to_string()),
     ("name", "nombre", text),
     ("category", "categoría", text),
     ("price", "precio", price),
@@ -494,24 +600,33 @@ fn track_user(state: &mut Value, actor: &Value) {
     }
 }
 
+/// Qué se descuenta al vender: el producto, sus productos base si es compuesto, o nada.
+pub fn stock_moves(product: &Value, quantity: f64) -> Vec<(Value, f64)> {
+    match product["components"].as_array().filter(|c| !c.is_empty()) {
+        Some(parts) => parts.iter().map(|c| (c["product_id"].clone(), quantity * f(&c["quantity"]))).collect(),
+        None if truthy(&product["no_stock"]) => vec![],
+        None => vec![(product["id"].clone(), quantity)],
+    }
+}
+
 /// Descuenta el carrito del inventario y devuelve sus líneas; si algo no alcanza, no toca nada.
 fn take_stock(state: &mut Value, cart: &Value) -> Result<Vec<Value>, Reply> {
-    let mut lines = vec![];
+    let (mut lines, mut left) = (vec![], Map::new()); // stock que quedará de cada producto tocado
     for c in cart.as_array().into_iter().flatten() {
-        match find(state, "products", &c["productId"]) {
-            Some(p) if f(&p["stock"]) >= f(&c["quantity"]) => {
-                lines.push(json!({ "product_id": p["id"], "name": p["name"], "quantity": c["quantity"], "unit_price": p["price"] }));
+        let short = |v: &Value| refuse(format!("Stock insuficiente para {}", text(v)));
+        let p = find(state, "products", &c["productId"]).ok_or_else(|| short(&c["productId"]))?;
+        for (id, quantity) in stock_moves(p, f(&c["quantity"])) {
+            let part = find(state, "products", &id).ok_or_else(|| short(&p["name"]))?;
+            let rest = f(left.get(&text(&id)).unwrap_or(&part["stock"])) - quantity;
+            if rest < 0.0 {
+                return Err(short(&part["name"]));
             }
-            p => {
-                return Err(refuse(format!("Stock insuficiente para {}", text(p.map_or(&c["productId"], |p| &p["name"])))));
-            }
+            left.insert(text(&id), num(rest));
         }
+        lines.push(json!({ "product_id": p["id"], "name": p["name"], "quantity": c["quantity"], "unit_price": p["price"] }));
     }
-    for l in &lines {
-        if let Some(i) = index(state, "products", &l["product_id"]) {
-            let left = f(&state["products"][i]["stock"]) - f(&l["quantity"]);
-            state["products"][i]["stock"] = num(left);
-        }
+    for (id, stock) in left {
+        update(state, "products", &json!(id), &json!({ "stock": stock }));
     }
     Ok(lines)
 }
@@ -543,6 +658,8 @@ fn setting_label(key: &str) -> &str {
         "primary_color" => "color de botones",
         "accent_color" => "color de detalles",
         "secondary_color" => "color de avisos",
+        "interface" => "interfaz",
+        "min_minutes" => "tiempo mínimo de juego",
         "ticket_width" => "ancho del papel",
         "printer_method" => "forma de imprimir",
         "printer_baud" => "velocidad de la impresora",
@@ -696,7 +813,7 @@ pub fn run(state: &mut Value, action: &str, args: &[Value], env: &mut Env) -> Re
             if !busy.is_empty() {
                 return Ok(refuse(format!("Cobra antes de cerrar: {}", busy.join(", "))));
             }
-            let sales = sales_of(state, &id);
+            let (sales, cash) = (sales_of(state, &id), cash_of(state, &id));
             let mut times: Map<String, Value> = Map::new();
             for s in list(state, "sessions").iter().filter(|s| s["cash_register_id"] == id) {
                 let name = find(state, "tables", &s["table_id"]).map_or("Mesa eliminada".into(), |t| text(&t["name"]));
@@ -715,12 +832,12 @@ pub fn run(state: &mut Value, action: &str, args: &[Value], env: &mut Env) -> Re
                 "cashRegisters",
                 &id,
                 &json!({
-                    "status": "closed", "closed_at": now, "closed_by": actor, "final_cash": p["finalCash"], "final_cash_detail": p["cashDetail"], "final_inventory_snapshot": p["inventorySnapshot"]
+                    "status": "closed", "closed_at": now, "closed_by": actor, "closing_notes": or(&p["notes"], &json!("")), "final_cash": p["finalCash"], "final_cash_detail": p["cashDetail"], "final_inventory_snapshot": p["inventorySnapshot"]
                 }),
             );
             state["currentCashRegisterId"] = Value::Null;
             let (initial, counted) = (f(&register["initial_cash"]), f(&p["finalCash"]));
-            let (expected, diff) = (initial + sales, counted - (initial + sales));
+            let (expected, diff) = (initial + cash, counted - (initial + cash));
             let result = match diff {
                 0.0 => ", cuadra".into(),
                 d if d < 0.0 => format!(", faltan {}", money(-d)),
@@ -742,6 +859,9 @@ pub fn run(state: &mut Value, action: &str, args: &[Value], env: &mut Env) -> Re
             t.rule('-');
             t.pair("Efectivo inicial", &money(initial));
             t.pair("Ventas del turno", &money(sales));
+            if cash != sales {
+                t.pair("Entró en efectivo", &money(cash));
+            }
             t.pair("Efectivo esperado", &money(expected));
             t.bills(&p["cashDetail"]);
             t.pair("Efectivo contado", &money(counted));
@@ -777,6 +897,9 @@ pub fn run(state: &mut Value, action: &str, args: &[Value], env: &mut Env) -> Re
             let p = arg(0);
             let hourly = or(&p["hourly_rate"], &json!(6000)).clone();
             let mut table = json!({ "id": (env.uid)(), "name": p["name"], "color": p["color"], "ball_icon": p["ball_icon"], "hourly_rate": hourly });
+            if !p["kind"].is_null() {
+                table["kind"] = p["kind"].clone();
+            }
             assign(&mut table, &free_table());
             table["sort_order"] = json!(list(state, "tables").len() + 1);
             push(state, "tables", table)?;
@@ -894,7 +1017,7 @@ pub fn run(state: &mut Value, action: &str, args: &[Value], env: &mut Env) -> Re
                 state,
                 env,
                 "sell_to_table",
-                format!("Venta a {}: {}", text(&table["name"]), item_list(&lines)),
+                format!("Venta a {}: {}{}", text(&table["name"]), item_list(&lines), if truthy(arg(3)) { format!(". Obs.: {}", text(arg(3))) } else { String::new() }),
                 arg(2),
                 false,
             )?;
@@ -952,6 +1075,7 @@ pub fn run(state: &mut Value, action: &str, args: &[Value], env: &mut Env) -> Re
             let user = need(state, "users", actor)?.clone();
             let at = if truthy(arg(2)) { f(arg(2)) as i64 } else { env.now };
             let bill = table_bill(state, &table, at)?;
+            let paid = payment(state, f(&bill["grandTotal"]), arg(3))?;
             let session = &table["current_session_id"];
             let stopped = paused_seconds(need(state, "sessions", session)?, env.now);
             update(
@@ -968,8 +1092,8 @@ pub fn run(state: &mut Value, action: &str, args: &[Value], env: &mut Env) -> Re
                 "id": (env.uid)(), "kind": "table", "table_id": id, "session_id": session, "cash_register_id": state["currentCashRegisterId"],
                 "total": bill["grandTotal"], "created_by": actor, "created_at": now, "items": bill["items"]
             });
+            let who = record_sale(state, env, sale, &paid, &text(&table["name"]))?;
             update(state, "tables", id, &free_table());
-            push(state, "sales", sale)?;
             track_user(state, actor);
             let played = duration(f(&bill["seconds"]));
             let pause = if stopped >= 1.0 { format!(" y {} en pausa", duration(stopped)) } else { String::new() };
@@ -977,9 +1101,9 @@ pub fn run(state: &mut Value, action: &str, args: &[Value], env: &mut Env) -> Re
                 state,
                 env,
                 "pay_table",
-                format!("Mesa pagada: {}, {}, {played} de juego{pause}", text(&table["name"]), price(&bill["grandTotal"])),
+                format!("Mesa pagada: {}, {}, {played} de juego{pause}{}{who}", text(&table["name"]), price(&bill["grandTotal"]), if who.is_empty() { "" } else { ". " }),
                 actor,
-                stopped >= LONG_PAUSE,
+                stopped >= LONG_PAUSE || !who.is_empty(),
             )?;
 
             let mut t = Ticket::new(state, "pay_table", event_label("pay_table"));
@@ -1003,6 +1127,9 @@ pub fn run(state: &mut Value, action: &str, args: &[Value], env: &mut Env) -> Re
             }
             t.rule('=');
             t.pair("TOTAL", &price(&bill["grandTotal"]));
+            if !who.is_empty() {
+                t.center(&who);
+            }
             return Ok(with_ticket(t.finish(&now, &user)));
         }
         "directSale" => {
@@ -1011,6 +1138,9 @@ pub fn run(state: &mut Value, action: &str, args: &[Value], env: &mut Env) -> Re
                 return Ok(refuse("Debes abrir caja antes de vender"));
             }
             let user = need(state, "users", actor)?.clone();
+            // El pago se revisa antes de tocar el inventario.
+            let due = arg(0).as_array().into_iter().flatten().fold(0.0, |sum, c| sum + f(&c["quantity"]) * find(state, "products", &c["productId"]).map_or(0.0, |p| f(&p["price"])));
+            let paid = payment(state, due, arg(2))?;
             let lines = match take_stock(state, arg(0)) {
                 Ok(lines) => lines,
                 Err(reply) => return Ok(reply),
@@ -1020,23 +1150,31 @@ pub fn run(state: &mut Value, action: &str, args: &[Value], env: &mut Env) -> Re
                 "id": (env.uid)(), "kind": "direct", "table_id": null, "session_id": null, "cash_register_id": state["currentCashRegisterId"],
                 "total": num(total), "created_by": actor, "created_at": now, "items": lines
             });
-            push(state, "sales", sale)?;
+            let who = record_sale(state, env, sale, &paid, "Venta directa")?;
             track_user(state, actor);
-            log(state, env, "direct_sale", format!("Venta directa: {}, {}", item_list(&lines), money(total)), actor, false)?;
+            log(state, env, "direct_sale", format!("Venta directa: {}, {}{}{who}", item_list(&lines), money(total), if who.is_empty() { "" } else { ". " }), actor, !who.is_empty())?;
 
             let mut t = Ticket::new(state, "direct_sale", event_label("direct_sale"));
             t.items(&lines);
             t.rule('=');
             t.pair("TOTAL", &money(total));
+            if !who.is_empty() {
+                t.center(&who);
+            }
             return Ok(with_ticket(t.finish(&now, &user)));
         }
 
         "addProduct" => {
             let p = arg(0);
-            let product = json!({
+            let mut product = json!({
                 "id": (env.uid)(), "name": p["name"], "category": or(&p["category"], &json!("general")), "price": p["price"], "stock": p["stock"],
                 "low_stock_threshold": or(&p["low_stock_threshold"], &json!(15))
             });
+            for key in ["code", "subcategory", "description", "cost", "type", "no_stock", "components"] {
+                if !p[key].is_null() {
+                    product[key] = p[key].clone();
+                }
+            }
             push(state, "products", product)?;
             log(
                 state,

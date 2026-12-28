@@ -2,7 +2,7 @@
 
 use crate::datos::{self, Db, Opened, RECORDS};
 use crate::logica::{self, Env};
-use crate::{Res, VERSION, permisos, torneos};
+use crate::{Res, VERSION, clasica, permisos, torneos};
 use chrono::{Local, Utc};
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
@@ -16,6 +16,8 @@ pub struct App {
     /// Registros cambiados que aún no están en disco; si guardar falla, se reintenta con el siguiente cambio.
     unsaved: BTreeSet<(usize, usize)>,
     downloads: PathBuf,
+    /// Sube con cada cambio guardado: el celular solo baja los datos si cambió.
+    version: u64,
 }
 
 fn uid() -> String {
@@ -61,6 +63,7 @@ fn normalize(state: &mut Value) {
         }
     }
     state["currentUserId"] = Value::Null;
+    clasica::complete(state, &mut uid);
 }
 
 fn error(message: impl Into<String>) -> Value {
@@ -75,6 +78,7 @@ impl App {
             locked: None,
             unsaved: BTreeSet::new(),
             downloads,
+            version: 0,
         };
         match datos::open(dir)? {
             Opened::Ready(db) => app.start(db)?,
@@ -126,6 +130,7 @@ impl App {
     }
 
     fn save(&mut self, wipe: bool) -> Res<()> {
+        self.version += 1;
         if wipe {
             self.unsaved = (0..RECORDS.len()).flat_map(|l| (0..self.len(l)).map(move |i| (l, i)).collect::<Vec<_>>()).collect();
         }
@@ -187,6 +192,47 @@ impl App {
         rest
     }
 
+    /// El link para el celular. Sin `on` solo dice cómo va.
+    fn phone(&mut self, on: Option<bool>) -> Res<Value> {
+        let user = self.admin()?;
+        let Some(on) = on else { return Ok(json!({ "phone": crate::celular::status() })) };
+        self.note("phone_link", format!("{} {} el link para mirar desde el celular", user["full_name"].as_str().unwrap_or_default(), if on { "activó" } else { "apagó" }), false)?;
+        self.save(false)?;
+        if on { crate::celular::turn_on() } else { crate::celular::turn_off() }
+        let mut out = self.full();
+        out["phone"] = crate::celular::status();
+        Ok(out)
+    }
+
+    /// Un administrador activo, con su huella, o nada.
+    pub fn phone_user(&self, name: &Value) -> Value {
+        self.state["users"].as_array().into_iter().flatten().find(|u| u["username"] == *name && u["role"] == "admin" && u["active"] == true).cloned().unwrap_or_default()
+    }
+
+    /// Lo que ve el celular: lo abierto y los últimos 7 días, para no bajar años de historial con datos móviles.
+    pub fn phone_view(&self, user: &Value, seen: &Value) -> Value {
+        if *seen == json!(self.version) {
+            return json!({ "same": true });
+        }
+        let since = (Utc::now() - chrono::Duration::days(7)).to_rfc3339();
+        let register = &self.state["currentCashRegisterId"];
+        let mut all = self.rest();
+        for list in RECORDS {
+            let recent = |r: &&Value| {
+                r["status"] == "open"
+                    || !register.is_null() && r["cash_register_id"] == *register
+                    || ["created_at", "started_at", "opened_at", "closed_at", "paid_at"].iter().any(|k| r[*k].as_str().is_some_and(|t| t >= since.as_str()))
+            };
+            all.insert(list.into(), self.state[list].as_array().into_iter().flatten().filter(recent).cloned().collect());
+        }
+        // Una caja que cerró dentro del plazo pudo abrir antes: van también todas sus ventas.
+        let shifts: Vec<Value> = all["cashRegisters"].as_array().into_iter().flatten().map(|r| r["id"].clone()).collect();
+        let kept = |s: &&Value| s["status"] == "open" || s["created_at"].as_str().is_some_and(|t| t >= since.as_str()) || shifts.contains(&s["cash_register_id"]) || shifts.contains(&s["paid_register_id"]);
+        all.insert("sales".into(), self.state["sales"].as_array().into_iter().flatten().filter(kept).cloned().collect());
+        all.insert("currentUserId".into(), user.clone());
+        json!({ "state": all, "seen": self.version })
+    }
+
     fn full(&self) -> Value {
         let mut all = self.rest();
         for list in RECORDS {
@@ -211,6 +257,11 @@ impl App {
                 crate::imprimir::ticket(&lines, file.as_deref()).map(|()| json!({}))
             }),
             "copia" => self.backup(),
+            "celular" => self.phone(body["on"].as_bool()),
+            "vieja" => self.sync(body["confirm"] == true),
+            "salir" => std::process::exit(0), // cada acción ya quedó guardada
+            "calculadora" => std::process::Command::new("calc").spawn().map(|_| json!({})).map_err(|e| e.to_string()),
+            "exportar" => self.export(&body["name"], &body["rows"]),
             "restaurar" => self.restore(body["text"].as_str().unwrap_or_default(), body["name"].as_str().unwrap_or_default()),
             #[cfg(feature = "prueba")]
             "_leer" => Ok(self.state.clone()),
@@ -235,6 +286,36 @@ impl App {
         }
     }
 
+    /// Una tabla para Excel, en Descargas. Con punto y coma y marca UTF-8, como la espera Excel en español.
+    fn export(&self, name: &Value, rows: &Value) -> Res<Value> {
+        self.user().ok_or("Vuelve a entrar con tu clave")?;
+        let cell = |v: &Value| {
+            let s = v.as_str().map_or_else(|| v.to_string(), |s| if s.starts_with(['=', '+', '-', '@']) && s.parse::<f64>().is_err() { format!("'{s}") } else { s.into() });
+            format!("\"{}\"", s.replace('"', "\"\""))
+        };
+        let lines: Vec<String> = rows.as_array().into_iter().flatten().map(|r| r.as_array().into_iter().flatten().map(cell).collect::<Vec<_>>().join(";")).collect();
+        let name: String = name.as_str().unwrap_or("Export").chars().filter(|c| c.is_alphanumeric() || " -".contains(*c)).take(60).collect();
+        let path = self.downloads.join(format!("{name} {}.csv", Local::now().format("%Y-%m-%d %H%M%S")));
+        std::fs::write(&path, format!("\u{feff}{}\r\n", lines.join("\r\n"))).map_err(|e| format!("No se pudo escribir el archivo: {e}"))?;
+        if !cfg!(feature = "prueba") {
+            let _ = std::process::Command::new("explorer").arg(&path).spawn(); // si no hay Excel, igual quedó en Descargas
+        }
+        Ok(json!({ "path": path }))
+    }
+
+    /// Cambiar una clave sabiendo la actual: no hace falta ser administrador, pero sí conocerla.
+    fn change_password(&self, args: &[Value]) -> Res<Vec<Value>> {
+        let word = |i: usize| args.get(i).and_then(Value::as_str).unwrap_or_default();
+        let user = self.state["users"].as_array().into_iter().flatten().find(|u| u["username"] == word(0) && u["active"] == true).ok_or("El Usuario ingresado no existe, revisar !")?;
+        if !datos::check_password(user["password"].as_str().unwrap_or_default(), word(1)) {
+            return Err("Actualización Fallida, Clave Antigua no Corresponde".into());
+        }
+        if word(2).trim().is_empty() || word(2) == "1234" {
+            return Err("Elige una clave distinta de 1234".into());
+        }
+        Ok(vec![user["id"].clone(), json!({ "password": word(2) }), self.state["currentUserId"].clone()])
+    }
+
     fn act(&mut self, name: &str, args: &[Value]) -> Res<Value> {
         let now = Utc::now().timestamp_millis();
         let mut typed = None; // (usuario, clave escrita) cuando la llave debe quedar bajo una clave nueva
@@ -242,10 +323,10 @@ impl App {
             args.to_vec()
         } else {
             let user = self.user().ok_or("Vuelve a entrar con tu clave")?;
-            let mut full = permisos::check(&self.state, &user, name, args, now)?;
+            let mut full = if name == "changePassword" { self.change_password(args)? } else { permisos::check(&self.state, &user, name, args, now)? };
             let patch = match name {
                 "addUser" => full.get_mut(0),
-                "updateUser" => full.get_mut(1),
+                "updateUser" | "changePassword" => full.get_mut(1),
                 _ => None,
             };
             if let Some(patch) = patch
@@ -253,10 +334,11 @@ impl App {
             {
                 patch["password"] = json!(datos::hash_password(&plain));
                 patch["factory"] = json!(false);
-                typed = Some((args.first().cloned().unwrap_or_default(), plain));
+                typed = Some((if name == "changePassword" { full[0].clone() } else { args.first().cloned().unwrap_or_default() }, plain));
             }
             full
         };
+        let name = if name == "changePassword" { "updateUser" } else { name };
 
         // Los únicos registros que una acción puede tocar: los nuevos, la última línea del
         // historial, las cuentas abiertas, la caja en curso y los torneos en juego.
@@ -274,7 +356,7 @@ impl App {
             uid: &mut uid,
             verify: &datos::check_password,
         };
-        let act = if torneos::ACTIONS.contains(&name) { torneos::run } else { logica::run };
+        let act = if torneos::ACTIONS.contains(&name) { torneos::run } else if clasica::ACTIONS.contains(&name) { clasica::run } else { logica::run };
         let reply = act(&mut self.state, name, &args, &mut env)?;
         let mut out = reply.body;
         if !reply.changed {
@@ -337,6 +419,41 @@ impl App {
         let mut out = self.full();
         out["path"] = json!(path);
         Ok(out)
+    }
+
+    /// Trae los datos de la app anterior. Sin `confirm` solo devuelve la lista de cambios.
+    fn sync(&mut self, confirm: bool) -> Res<Value> {
+        let user = self.admin()?;
+        #[cfg(not(feature = "prueba"))]
+        let old = crate::vieja::read()?;
+        #[cfg(feature = "prueba")]
+        let old = match std::env::var("VIEJA_7O") {
+            Ok(file) => serde_json::from_str(&std::fs::read_to_string(file).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?,
+            Err(_) => crate::vieja::read()?,
+        };
+        let mut state = self.state.clone();
+        let mut env = Env {
+            now: Utc::now().timestamp_millis(),
+            uid: &mut uid,
+            verify: &datos::check_password,
+        };
+        let changes = crate::vieja::apply(&mut state, &old, &user["id"], &mut env)?;
+        if !confirm {
+            return Ok(json!({ "changes": changes }));
+        }
+        let path = self.backup()?["path"].take();
+        state["logs"] = self.state["logs"].clone(); // con la copia recién anotada
+        let count = |l: &str| state[l].as_array().map_or(0, Vec::len);
+        let text = format!("Datos traídos de la app anterior: {} mesas, {} productos, {} clientes. Copia previa en {}", count("tables"), count("products"), count("clients"), path.as_str().unwrap_or_default());
+        logica::log(&mut state, &mut env, "old_app_sync", text, &user["id"], false)?;
+        clasica::complete(&mut state, &mut uid);
+        let before = std::mem::replace(&mut self.state, state);
+        if let Err(e) = self.save(true) {
+            self.state = before;
+            self.unsaved.clear(); // el disco sigue como estaba
+            return Err(e);
+        }
+        Ok(self.full())
     }
 
     fn restore(&mut self, text: &str, name: &str) -> Res<Value> {

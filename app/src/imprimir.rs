@@ -67,7 +67,9 @@ pub fn ticket(lines: &[&str], file: Option<&Path>) -> Res<()> {
 pub unsafe fn draw(dc: HDC, paper: &Paper, lines: &[&str]) {
     let mm = |n: i32| n * paper.dpi * 10 / 254;
     let cols = lines.iter().map(|l| l.encode_utf16().count()).max().unwrap_or(1).max(1) as i32;
-    let step = (mm(if cols > 32 { 67 } else { 46 }).min(paper.width) / cols).max(1);
+    // La térmica imprime menos de lo que declara Windows: 67 mm sin margen cortaba el último dígito.
+    let step = (mm(if cols > 32 { 62 } else { 45 }).min(paper.width - 2 * mm(2)) / cols).max(1);
+    let x = mm(2).min((paper.width - step * cols) / 2).max(0);
     let mut y = mm(3);
 
     let int = |at: usize| i32::from_le_bytes([LOGO[at], LOGO[at + 1], LOGO[at + 2], LOGO[at + 3]]);
@@ -77,9 +79,6 @@ pub unsafe fn draw(dc: HDC, paper: &Paper, lines: &[&str]) {
     let face = wide("Lucida Console");
     // SAFETY: `info` y `LOGO` son un BMP completo de w x h; `face` termina en cero; `gaps` tiene un ancho por letra.
     unsafe {
-        StretchDIBits(dc, (step * cols - dw) / 2, y, dw, dh, 0, 0, w, h, LOGO[bits..].as_ptr().cast(), info.as_ptr().cast(), DIB_RGB_COLORS, SRCCOPY);
-        y += dh + mm(3);
-
         let font = CreateFontW(
             -(step * 1000 / 602), step, 0, 0, FW_NORMAL as _, 0, 0, 0, DEFAULT_CHARSET as _, OUT_TT_PRECIS as _, CLIP_DEFAULT_PRECIS as _,
             NONANTIALIASED_QUALITY as _, (FIXED_PITCH | FF_MODERN) as _, face.as_ptr(),
@@ -88,7 +87,12 @@ pub unsafe fn draw(dc: HDC, paper: &Paper, lines: &[&str]) {
         let mut m: TEXTMETRICW = std::mem::zeroed();
         GetTextMetricsW(dc, &mut m);
         let row = m.tmHeight + m.tmExternalLeading;
-        for line in lines {
+        for (i, line) in lines.iter().enumerate() {
+            // La primera línea es la fecha: va sobre el logo.
+            if i == 1 {
+                StretchDIBits(dc, x + (step * cols - dw) / 2, y + mm(2), dw, dh, 0, 0, w, h, LOGO[bits..].as_ptr().cast(), info.as_ptr().cast(), DIB_RGB_COLORS, SRCCOPY);
+                y += dh + mm(5);
+            }
             if y + row > paper.height {
                 EndPage(dc);
                 StartPage(dc);
@@ -96,7 +100,7 @@ pub unsafe fn draw(dc: HDC, paper: &Paper, lines: &[&str]) {
             }
             let text: Vec<u16> = line.encode_utf16().collect();
             let gaps = vec![step; text.len()];
-            ExtTextOutW(dc, 0, y, 0, null(), text.as_ptr(), text.len() as u32, gaps.as_ptr());
+            ExtTextOutW(dc, x, y, 0, null(), text.as_ptr(), text.len() as u32, gaps.as_ptr());
             y += row;
         }
         SelectObject(dc, old);

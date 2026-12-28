@@ -16,11 +16,15 @@ const shots = process.argv[2];
 if (shots) mkdirSync(shots, { recursive: true });
 let profile = mkdtempSync(join(tmpdir(), "7oriente-"));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-let app, ws;
+let app, ws, phone, phoneFixed;
+// Lo que devuelve la app anterior del salón, en vez de buscarla en este equipo
+const hours = (n) => new Date(Date.now() - n * 36e5 - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 19);
+const old = {carpeta: "C:\\VentasStock_Pool\\VentasStock", caja: [{Estado: 1, FechaEstado: hours(5), FondoCaja: 40000}], ventas: [{Efectivo: 10000, Debito: 2000, Transferencia: 3000, Otro: 0}], movimientos: [{Fecha: hours(3), Ingreso: 0, Retiro: 5000, Comentario: "HIELO", Usuario: "ana"}], mesas: [{Id: 1, EtiquetaBoton: "MESA 1", NombreBoton: "P01", MesaActiva: 1, HoraInicio: hours(2)}, {Id: 2, EtiquetaBoton: "MESA 2", NombreBoton: "P01", MesaActiva: 0, HoraInicio: hours(50)}, {Id: 3, EtiquetaBoton: "MESA 3", NombreBoton: "P02", MesaActiva: 0, HoraInicio: null}, {Id: 4, EtiquetaBoton: "MESA 4", NombreBoton: "P02", MesaActiva: 0, HoraInicio: null}, {Id: 5, EtiquetaBoton: "MESA 5 ÑUÑOA", NombreBoton: "P02", MesaActiva: 0, HoraInicio: null}], productos: [{IdProducto: 3, CodigoBarras: "780123", NombreProducto: "COCA COLA", DescripProducto: "", Stock: 20, Prec_UnitCompra: 500, Prec_UnitVenta: 1500, TipoProducto: 1, FlagRebaja: 1, EsPool: 0, Categoria: "Bebidas", Subcategoria: "Latas"}, {IdProducto: 6, CodigoBarras: "C3", NombreProducto: "PAPAS", DescripProducto: "", Stock: -2, Prec_UnitCompra: 0, Prec_UnitVenta: 1000, TipoProducto: 1, FlagRebaja: 1, EsPool: 0, Categoria: null, Subcategoria: null}, {IdProducto: 4, CodigoBarras: "C1", NombreProducto: "PISCOLA", DescripProducto: "", Stock: 0, Prec_UnitCompra: 0, Prec_UnitVenta: 3500, TipoProducto: 2, FlagRebaja: 1, EsPool: 0, Categoria: "Bebidas", Subcategoria: "Latas"}, {IdProducto: 2, CodigoBarras: "P02", NombreProducto: "POOL CHICA", DescripProducto: "", Stock: 0, Prec_UnitCompra: 0, Prec_UnitVenta: 5000, TipoProducto: 1, FlagRebaja: 0, EsPool: 99, Categoria: "Bebidas", Subcategoria: "Latas"}, {IdProducto: 1, CodigoBarras: "P01", NombreProducto: "POOL GRANDE", DescripProducto: "", Stock: 0, Prec_UnitCompra: 0, Prec_UnitVenta: 7000, TipoProducto: 1, FlagRebaja: 0, EsPool: 99, Categoria: "Bebidas", Subcategoria: "Latas"}], bases: [{IdPadre: 4, IdBase: 3, StockRebaja: 1}], consumos: [{Mesa: 1, IdProducto: 3, CantidadArticulo: 2, PrecioUnitario: 1500, NombreProducto: "COCA COLA"}, {Mesa: 1, IdProducto: 4, CantidadArticulo: 1, PrecioUnitario: 3500, NombreProducto: "PISCOLA"}], clientes: [{IdClientePool: 7, RutCliente: 12345678, Nombre: "PEDRO SOTO", Apodo: "EL ZURDO", Celular: "999", Email: "", Observacion: ""}], deudas: [{IdVenta: 102, FechaVenta: hours(60), TotalVenta: 8500, TotalDescuento: 500, Mesa: 2, IdClientePool: 7}], detalles: [{IdVenta: 102, IdProducto: 1, CantidadArticulo: 60, PrecioUnitario: 7000, PrecioTotal: 7000, DetallePool: "POOL 60 MIN", NombreProducto: "POOL GRANDE", EsPool: 99}, {IdVenta: 102, IdProducto: 3, CantidadArticulo: 1, PrecioUnitario: 1500, PrecioTotal: 1500, DetallePool: "COCA COLA", NombreProducto: "COCA COLA", EsPool: 0}], meseros: [{IdMesero: 1, NombreMesero: "Rosa"}], ajustes: [{TiempoMinimo: 30, HoraIniRecargo: "22:00", HoraFinRecargo: "03:00", PorcentajeRecargo: 1.2}]};
+writeFileSync(join(profile, "vieja.json"), JSON.stringify(old));
 let seq = 0; const wait = new Map(); const errors = []; const network = [];
 async function start() {
-  const port = 9300 + Math.floor(Math.random() * 600);
-  app = spawn(join(profile, "7oriente.exe"), { env: { ...process.env, PUERTO_7O: port } });
+  const port = 9300 + Math.floor(Math.random() * 600); phone = phoneFixed ?? port + 1000;
+  app = spawn(join(profile, "7oriente.exe"), { env: { ...process.env, PUERTO_7O: port, CELULAR_7O: phone, VIEJA_7O: join(profile, "vieja.json") } });
   let target;
   for (let i = 0; !target; i++) {
     if (i > 100) throw new Error("El programa no abrió");
@@ -73,7 +77,7 @@ async function type(sel, value) {
   await js(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); e.focus(); e.select(); })()`);
   await cdp("Input.insertText", { text: String(value) }); await sleep(40);
 }
-async function login(user, password = "1234") { await type("input[autocomplete=username]", user); await type("input[type=password]", password); await click("Entrar"); await sleep(400); }
+async function login(user, password = "1234") { for (let i = 0; i < 40 && (await js(`!!document.querySelector(".splash")`)); i++) await sleep(50); await type("input[autocomplete=username]", user); await type("input[type=password]", password); await click("Entrar"); await sleep(400); }
 // Al recargar siempre se vuelve a pedir la clave
 async function load(password) { await cdp("Page.navigate", { url: page }); await sleep(500); await click("Continuar"); await login("admin", password); }
 const pick = (sel, value) => js(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(e, ${JSON.stringify(value)}); e.dispatchEvent(new Event("change", { bubbles: true })); })()`);
@@ -357,6 +361,17 @@ try {
   await click("Abrir caja", "form"); await noPrint();
   let l = await lastLog("count_diff"); assert.ok(l.review && l.description.includes("Producto antiguo faltan 3 (sistema 48, contado 45)"), l.description);
 
+  // Modifica el dinero con la caja abierta: sin motivo no se puede, y queda con nombre, antes y después
+  {
+    await assert.rejects(click("Guardar cambio", "dialog"), /no existe/); await click("Caja", "nav"); await click("Modificar dinero"); await click("Retirar", "dialog");
+    await type("dialog input[type=number]", 5000); await assert.rejects(click("Guardar cambio", "dialog"), /deshabilitado/);
+    await type("dialog input[type=text]", "Compra de hielo"); await shot("16b-modificar-dinero"); await click("Guardar cambio", "dialog");
+    const m = await lastLog("cash_move"); assert.equal(m.user_name, "Camila Rojas"); assert.ok(m.review);
+    assert.equal(m.description, "Retiro de efectivo: $5.000. Caja de $40.000 a $35.000. Motivo: Compra de hielo");
+    assert.match((await act("addCashMove", "out", 1000000, "x")).error, /No alcanza/); assert.match((await act("addCashMove", "in", 100, " ")).error, /motivo/);
+    assert.match(await text("main"), /Efectivo esperado[\s\S]*35\.000/);
+  }
+
   // Ajusta el stock: sin motivo no se puede, y queda con nombre, cantidades y por revisar
   await click("Inventario", "nav"); await assert.rejects(click("Editar", ".list--products"), /no existe/);
   await click("Ajustar", ".list--products > :nth-child(2)"); await click("Quitar", "dialog"); await type("dialog input[type=number]", 99); await pick("dialog select", "Consumo del personal");
@@ -376,7 +391,7 @@ try {
   await click("Historial", "nav"); assert.ok(!(await text("main")).includes("Marcar todo")); await click("Cerrar sesión");
 
   // El administrador lo encuentra todo marcado; revisar no borra nada
-  await login("admin"); const waiting = Number(await js(`document.querySelector("nav [data-count]").dataset.count`)); assert.equal(waiting, 3); // conteo, ajuste y pausa
+  await login("admin"); const waiting = Number(await js(`document.querySelector("nav [data-count]").dataset.count`)); assert.equal(waiting, 4); // conteo, dinero, ajuste y pausa
   await click("Historial", "nav"); await shot("17-por-revisar"); assert.equal(await js(`document.querySelectorAll(".list--logs > *").length`), waiting);
   assert.deepEqual((await audit()), []); await size(390, 844); assert.deepEqual((await audit()), []); await shot("18-por-revisar-movil"); await size(1440, 900);
   const before = (await db()).logs.length; await click("Marcar todo como revisado", "main"); s = await db();
@@ -434,6 +449,112 @@ try {
   assert.match(await text(".error"), /no es la clave/); await type("input[type=password]", "clave-nueva"); await click("Abrir los datos"); await login("admin", "clave-nueva");
   assert.equal((await db()).cashRegisters.length, 2); await stop(); await start(); await click("Continuar"); await login("admin", "clave-nueva"); // y ya no la vuelve a pedir
 
+  // Cuentas de clientes, división entre dos y pagos desde máquinas, con clics reales
+  {
+    s = await db(); s.currentCashRegisterId = null; for (const x of s.cashRegisters) x.status = "closed"; for (const x of s.sessions) x.status = "closed"; for (const x of s.tables) { x.status = "free"; x.current_session_id = null; } s.schedules = []; await put(s);
+    await act("openCashRegister", { initialCash: 0, cashDetail: [], inventorySnapshot: (await db()).products.map((p) => ({ product_id: p.id, counted_stock: p.stock })) });
+    s = await db(); s.appSettings.print_mode = "off"; for (const k in s.printSettings) s.printSettings[k] = "off"; s.products[0].stock = 50; await put(s); await load("clave-nueva");
+    await click("Máquinas", "nav"); await click("Modificar", "main"); await click("Fijar total", "dialog"); await type("dialog input[type=number]", 20000); await click("Guardar cambio", "dialog");
+    await click("Pagar", "main"); await type("dialog input[type=number]", 5000); await type("dialog input[placeholder='Cliente nuevo']", "Carla"); await click("Crear", "dialog");
+    await assert.rejects(click("Pagar", "dialog"), /deshabilitado/); await type("dialog .modal-body > form > label input[type=text], dialog form input[maxlength='200']", "Premio"); await shot("30-pagar-maquinas"); await click("Pagar", "dialog");
+    s = await db(); assert.equal(s.machinesCash, 15000); assert.equal(s.machinePayouts.at(-1).client_name, "Carla");
+    await click("☆ Marcar", "main"); assert.ok((await db()).clients.some((c) => c.favorite_machines)); await shot("31-maquinas");
+    await click("Venta directa", "nav"); await js(`document.querySelector(".stepper button:last-child").click()`); await click("Dividir entre 2", "main");
+    const carla = (await db()).clients.find((c) => c.name === "Carla").id;
+    await pick(".sell-foot .stack > .stack:nth-of-type(2) select", carla);
+    await pick(".sell-foot .stack > .stack:nth-of-type(3) select", "now:cash"); await sleep(80); await shot("32-dividir"); await click("Cobrar", ".sell-foot");
+    s = await db(); const two = s.sales.slice(-2); assert.equal(two[0].status, "open"); assert.equal(two[0].total + two[1].total, s.products[0].price);
+    await click("Clientes", "nav"); assert.equal(await js(`[...document.querySelectorAll("nav button[data-count]")].find((b) => b.innerText.includes("Clientes")).dataset.count`), "1");
+    await shot("33-deudores"); await click("Ver cuenta", "main"); await shot("34-cuenta");
+    rmSync(join(profile, "datos/boleta.pdf"), { force: true }); await click("Imprimir cuenta", "dialog"); for (let i = 0; i < 60 && !existsSync(join(profile, "datos/boleta.pdf")); i++) await sleep(100);
+    assert.ok(existsSync(join(profile, "datos/boleta.pdf")), "no se imprimió la cuenta"); await js(`window.confirm = () => true`); await click("Pagar todo", "dialog"); await click("Cerrar", "dialog");
+    assert.match(await text("main"), /Nadie debe dinero/); assert.equal((await db()).sales.at(-2).status, "paid");
+    await size(390, 844); await click("Máquinas", "nav"); assert.deepEqual(await audit(), []); await shot("35-maquinas-movil"); await size(1440, 900); assert.deepEqual(await audit(), []);
+  }
+  // Distribución clásica: mismo diseño, menú y botones como en la app anterior
+  {
+    await click("Configuración", "nav"); await click("Apariencia", "main"); await js(`window.confirm = () => true`); await click("Clásica", "main"); await sleep(200);
+    assert.equal(await js(`!!document.querySelector(".menubar") && !document.querySelector(".side, .w-root")`), true);
+    await click("Reportes", ".menubar"); await click("Ventas diarias", ".drop"); assert.match(await text("main"), /Total/); await shot("40-clasica-reportes");
+    for (const [menu, item] of [["Ventas", "Meseros"], ["Inventario", "Categorías"], ["Configurar mesas", "Tiempo mínimo de juego"]]) { await click(menu, ".menubar"); await click(item, ".drop"); }
+    await act("addWaiter", "rosa"); await act("addCategory", "tragos", null); await load("clave-nueva");
+    await click("Iniciar", ".tcard:nth-child(1)"); await sleep(1700);
+    s = await db(); s.tables.find((x) => x.status !== "free").started_at = new Date(Date.now() - 36e5).toISOString(); await put(s); await load("clave-nueva"); await click("Ir a pagar mesa", ".quickbar"); await click((await js(`document.querySelector("dialog .modal-body button").innerText`)).trim(), "dialog");
+    await assert.rejects(click((await js(`document.querySelector("dialog .btn-big").innerText`)).trim(), "dialog"), /deshabilitado/);
+    const waiter = (await db()).waiters[0].id; await pick("dialog select:not(.pay-method)", waiter); await pick("dialog .pay-method", "debit"); await click("10%", "dialog"); await shot("41-clasica-cobro");
+    await js(`document.querySelector("dialog .btn-big").click()`); await sleep(300);
+    s = await db(); const sale = s.sales.at(-1); assert.equal(sale.waiter_id, waiter); assert.equal(sale.payments.debit, sale.total + sale.tip); assert.ok(sale.tip > 0);
+    await click("Ventas", ".menubar"); await click("Anular una venta", ".drop"); await js(`window.confirm = () => true`); await click("Anular", "main"); assert.equal((await db()).sales.at(-1).kind, "void");
+    await click("Ventas pool", ".quickbar"); await shot("42-clasica-salon"); assert.deepEqual(await audit(), []);
+    await click("Caja", ".menubar"); await shot("43-clasica-menu");
+    s = await db(); s.appSettings.theme = "light"; await put(s); await load("clave-nueva"); assert.deepEqual(await audit(), []); await shot("44-clasica-claro");
+    await size(390, 844); await sleep(150); assert.deepEqual(await audit(), []); await shot("45-clasica-movil"); await size(1440, 900);
+    await click((await js(`document.querySelector(".top-user").innerText`)).trim(), ".top"); await click("Cerrar", "dialog");
+    await click("Interfaz nueva", ".menubar"); await sleep(200); assert.equal(await js(`!!document.querySelector(".side") && !document.querySelector(".menubar")`), true);
+  }
+  // Mesas de cartas y dominó, y venta directa desde Mesas
+  {
+    await load("clave-nueva"); await click("Mesas", "nav"); await click("Nueva mesa", "main"); await click("Cartas", "dialog"); await shot("50-nueva-mesa"); await click("Guardar", "dialog");
+    await click("Nueva mesa", "main"); await click("Dominó", "dialog"); await click("Guardar", "dialog");
+    s = await db(); assert.deepEqual(s.tables.slice(-2).map((x) => [x.name, x.kind]), [["Cartas", "cartas"], ["Dominó", "domino"]]);
+    assert.ok((await act("addTable", { name: "x", kind: "otra", color: "#000000", ball_icon: "1", hourly_rate: 1000 })).error);
+    await click("Iniciar", ".tcard:nth-last-child(2)"); await sleep(900); await js(`document.querySelector(".tcard:last-child").scrollIntoView()`); await shot("51-cartas-domino"); assert.deepEqual(await audit(), []);
+    await js(`document.querySelector("main").scrollTop = 0`); await click("Venta directa", "main"); assert.match(await text("main h1"), /Venta directa/);
+  }
+  // Sincronizar con la app anterior: se niega con trabajo abierto, muestra la lista, y solo cambia al confirmar
+  {
+    assert.match((await api("vieja")).error, /Primero cobra/);
+    s = await db(); s.currentCashRegisterId = null; for (const x of s.cashRegisters) x.status = "closed"; for (const x of s.sessions) x.status = "closed"; for (const x of s.tables) Object.assign(x, { status: "free", started_at: null, current_session_id: null }); await put(s); await load("clave-nueva");
+    await click("Configuración", "nav"); await click("Datos", "main");
+    const before = JSON.stringify(await db()); await click("Sincronizar", "main"); for (let i = 0; i < 80 && !(await text("dialog")); i++) await sleep(100);
+    const list = await text("dialog"); for (const w of [/fondo|Caja abierta/, /Efectivo esperado en caja: \$45\.000/, /MESA 1: en juego/, /2 × COCA COLA/, /PEDRO SOTO debe \$8\.000/]) assert.match(list, w);
+    await shot("52-sincronizar"); assert.deepEqual(await audit(), []); await click("Cancelar", "dialog"); assert.equal(JSON.stringify(await db()), before);
+    await click("Sincronizar", "main"); for (let i = 0; i < 80 && !(await text("dialog")); i++) await sleep(100); await click("Aplicar cambios", "dialog"); for (let i = 0; i < 80 && (await text("dialog")); i++) await sleep(100);
+    s = await db(); assert.equal(s.logs.at(-1).action, "old_app_sync"); assert.equal(s.tables.filter((x) => !x.kind).length, 5); assert.equal(s.tables.filter((x) => x.kind).length, 2);
+    assert.ok(readdirSync(join(profile, "datos")).some((x) => x.startsWith("7oriente-copia-")));
+    await click("Mesas", "nav"); await sleep(200); await shot("53-sincronizada"); assert.match(await text(".tcard:first-child .pool-time"), /^0?2:0/);
+    await stop(); await start(); await click("Continuar"); await login("admin", "clave-nueva"); assert.deepEqual((await db()).tables, s.tables); // quedó en disco
+    await click("Caja", "nav"); assert.match(await text("main"), /45\.000/); await click("Clientes", "nav"); assert.match(await text("main"), /PEDRO SOTO/); await click("Mesas", "nav");
+    await click("Cobrar", ".tcard:first-child"); await pick("dialog select:not(.pay-method)", s.waiters[0].id); await js(`document.querySelector("dialog .btn-big").click()`); await sleep(300); assert.equal((await db()).sales.at(-1).kind, "table");
+    assert.match((await api("vieja")).error, /Ya se trabajó/);
+    s = await db(); s.appSettings.theme = "light"; s.appSettings.sidebar = "light"; await put(s); await load("clave-nueva"); await shot("54-logo-claro");
+    assert.ok(!decodeURIComponent(await js(`document.querySelector(".side-logo").src`)).includes("#FAF6F5"));
+  }
+  // Mirar desde el celular: solo un administrador con clave propia, solo lectura, y se corta al cambiar la clave
+  {
+    const post = (path, body) => fetch(`http://127.0.0.1:${phone}/api/${path}`, { method: "POST", body: JSON.stringify(body) }), ask = async (path, body) => (await post(path, body)).json();
+    s = await db(); const admin = s.users.find((x) => x.username === "admin"), staff = s.users.find((x) => x.role === "empleado");
+    for (const [user, password] of [["admin", "mala"], ["nadie", ""], [staff.username, "1234"]]) assert.match((await ask("entrar", { user, password })).error, /incorrectos/);
+    admin.factory = true; await put(s); assert.match((await ask("entrar", { user: "admin", password: "clave-nueva" })).error, /1234/); admin.factory = false;
+    const day = (n) => new Date(Date.now() - n * 864e5).toISOString();
+    s.sales.push({ ...s.sales.at(-1), id: "vieja-de-un-mes", cash_register_id: "otra", client_id: null, status: undefined, paid_register_id: null, created_at: day(30) }); await put(s);
+    for (const path of ["accion", "_leer", "_poner", "copia", "restaurar", "salir", "estado"]) assert.equal((await post(path, { name: "logout", args: [] })).status, 404, path);
+    assert.deepEqual([await ask("mirar", {}), await ask("mirar", { token: "x" })], [{ out: true }, { out: true }]);
+    const { token } = await ask("entrar", { user: "admin", password: "clave-nueva" }), seen = await ask("mirar", { token });
+    assert.ok(!JSON.stringify(seen).includes("pbkdf2$")); assert.ok(!seen.state.sales.some((x) => x.id === "vieja-de-un-mes")); assert.ok(seen.state.sales.length); assert.deepEqual(await ask("mirar", { token, seen: seen.seen }), { same: true });
+
+    const fromPc = (x) => js(`fetch("${page}api/_poner", { method: "POST", mode: "no-cors", body: ${JSON.stringify(JSON.stringify(x))} }).then(() => 1)`);
+    await size(390, 844); await cdp("Page.navigate", { url: `http://127.0.0.1:${phone}/` }); await sleep(800); await login("admin", "mala"); await sleep(1200); assert.match(await text(".error"), /incorrectos/);
+    await login("admin", "clave-nueva"); await sleep(500); assert.match(await text(".notice"), /Solo lectura/); await shot("60-celular-mesas"); assert.deepEqual(await audit(), []);
+    assert.ok(!(await js(`[...document.querySelectorAll("button")].some((b) => /^(Iniciar|Cobrar|Nueva mesa|Venta directa|Terminal)$/.test(b.innerText.trim()))`)));
+    const free = s.tables.find((x) => x.status === "free"); free.name = "Recién cambiada"; await fromPc(s); await sleep(5600); assert.match(await text("main"), /Recién cambiada/);
+    for (const v of ["Caja", "Clientes", "Máquinas", "Historial"]) { await click(v, "nav"); await sleep(200); await shot("61-celular-" + v); assert.deepEqual(await audit(), [], v); }
+    admin.password = s.users.find((x) => x.id === staff.id).password; await fromPc(s); assert.deepEqual(await ask("mirar", { token }), { out: true }); await sleep(5600); assert.ok(await js(`!!document.querySelector(".login")`));
+    network.length = 0; await size(1440, 900); await load("1234");
+    for (let i = 0; i < 10; i++) assert.match((await ask("entrar", { user: "admin", password: "mala" })).error, /incorrectos/);
+    assert.match((await ask("entrar", { user: "admin", password: "1234" })).error, /Demasiados/);
+    // El link de verdad necesita internet y baja 56 MB: solo con LINK=1
+    if (process.env.LINK) {
+      const url = async () => { for (let i = 0; i < 300; i++) { const v = await js(`document.querySelector("input[readonly]")?.value || document.querySelector(".error")?.innerText`); if (v) return v; await sleep(500); } };
+      const alive = (u) => fetch(u).then((r) => r.ok, () => false), open = async () => { await click("Configuración", "nav"); await click("Datos", "main"); };
+      await open(); await click("Crear link", "main"); await shot("62-creando"); const first = await url(); assert.match(first, /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/);
+      await js(`document.querySelector("input[readonly]").scrollIntoView({ block: "center" })`); await shot("63-link"); assert.deepEqual(await audit(), []); assert.ok(await alive(first));
+      assert.equal((await fetch(first + "/api/accion", { method: "POST", body: "{}" })).status, 404); assert.deepEqual(await (await fetch(first + "/api/mirar", { method: "POST", body: "{}" })).json(), { out: true });
+      phoneFixed = phone; await stop(); assert.ok(!(await alive(first))); await start(); await click("Continuar"); await login("admin", "1234"); await open(); assert.equal(await url(), first); // el mismo link al reabrir
+      const again = await (await fetch(first + "/api/entrar", { method: "POST", body: JSON.stringify({ user: "admin", password: "1234" }) })).json(); assert.ok(again.token); assert.ok((await (await fetch(first + "/api/mirar", { method: "POST", body: JSON.stringify(again) })).json()).state.tables.length);
+      await click("Apagar", "main"); await sleep(1500); assert.ok(!(await alive(first))); assert.equal((await db()).logs.at(-1).action, "phone_link"); network.length = 0;
+    }
+  }
   assert.deepEqual(errors, []); assert.deepEqual(network, []);
   console.log("OK: turno completo, contraste, tamaños, impresión y uso sin internet.");
 } catch (e) {

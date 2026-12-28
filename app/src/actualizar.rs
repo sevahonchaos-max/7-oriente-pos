@@ -53,7 +53,7 @@ pub fn install(dir: &Path, exe: &Path) -> Res<bool> {
     Ok(true)
 }
 
-fn get(url: &str, limit: u64) -> Res<Vec<u8>> {
+pub fn get(url: &str, limit: u64) -> Res<Vec<u8>> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_global(Some(Duration::from_secs(900)))

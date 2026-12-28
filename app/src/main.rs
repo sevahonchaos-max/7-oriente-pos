@@ -8,14 +8,17 @@ mod imprimir;
 #[path = "../../referencia/rust/logica-rs/src/port.rs"]
 #[allow(dead_code)] // `dispatch` y `bill` son la entrada de la comparación con el original
 mod logica;
+mod celular;
+mod clasica;
 mod permisos;
 mod torneos;
+mod vieja;
 #[cfg(test)]
 mod pruebas;
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::platform::windows::IconExtWindows;
@@ -89,7 +92,10 @@ fn start() -> Res<()> {
     } else {
         std::env::var_os("USERPROFILE").map_or(dir.clone(), |p| PathBuf::from(p).join("Downloads"))
     };
-    let app = Mutex::new(api::App::open(&dir, downloads)?);
+    let app = Arc::new(Mutex::new(api::App::open(&dir, downloads)?));
+    if let Err(e) = celular::listen(app.clone(), &dir) {
+        write_log(&dir, &format!("No se podrá mirar desde el celular: {e}"));
+    }
 
     let events = EventLoopBuilder::<String>::with_user_event().build();
     let icon = Icon::from_resource(1, None).ok();
@@ -133,7 +139,7 @@ fn start() -> Res<()> {
             }
         })
         .with_additional_browser_args(args)
-        .with_navigation_handler(|url| url.starts_with("http://app.localhost/") || url.starts_with("app://"))
+        .with_navigation_handler(|url| url.starts_with("http://app.localhost/") || url.starts_with("app://") || cfg!(feature = "prueba") && url.starts_with("http://127.0.0.1:"))
         .with_devtools(cfg!(feature = "prueba"))
         .with_url("app://localhost/")
         .build(&window)

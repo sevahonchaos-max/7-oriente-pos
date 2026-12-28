@@ -147,6 +147,32 @@ button:disabled { cursor: not-allowed; }
 }
 .tour:focus { outline: none; }
 .tour .actions { margin-top: 8px; }
+.shell--classic { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; }
+.menubar { position: relative; z-index: 40; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--line); }
+.menubar-logo { height: 40px; margin-right: 12px; }
+.menubar button, .quick, .top-user { font: inherit; color: var(--ink); background: transparent; border: 0; border-radius: 8px; cursor: pointer; }
+.menubar button { min-height: 44px; padding: 0 12px; }
+.menubar button:hover, .menubar button[aria-expanded="true"] { background: var(--raised); }
+.menu { position: relative; }
+.drop { position: absolute; top: 100%; left: 0; display: grid; min-width: 260px; padding: 4px; background: var(--raised); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 32px rgba(0, 0, 0, .35); }
+.drop button { text-align: left; white-space: nowrap; }
+.drop button:hover { background: var(--surface); }
+.menubar .menu-back { margin-left: auto; }
+.quickbar { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; padding: 12px 16px; }
+.quick { position: relative; display: flex; align-items: center; justify-content: center; gap: 12px; min-height: 64px; padding: 0 16px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+.quick:hover { background: var(--raised); }
+.quick[aria-current] { border-color: var(--primary); box-shadow: inset 0 -3px 0 var(--primary); }
+.quick[data-count]::after, .menu > button[data-count]::after { content: attr(data-count); min-width: 20px; margin-left: 8px; padding: 0 4px; border-radius: 10px; background: var(--bad); color: #fff; font-size: var(--s); }
+button.top-user { min-height: 44px; min-width: 44px; padding: 0 8px; }
+.report-row { align-items: center; flex-wrap: wrap; }
+@media (max-width: 860px) {
+  .menu { position: static; }
+  .drop { left: 8px; right: 8px; min-width: 0; }
+  .menubar-logo { height: 32px; }
+  .menubar .menu-back { margin-left: 0; }
+  .quickbar { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 8px; }
+}
+.sync-list { margin: 4px 0 0; padding-left: 20px; overflow-wrap: anywhere; }
 .side button[data-count]::after {
   content: attr(data-count); min-width: 20px; margin-left: auto; padding: 0 4px; border-radius: 10px;
   background: var(--accent); color: var(--on-accent); font: 500 var(--s)/20px var(--font-num); text-align: center;
@@ -847,7 +873,7 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
   // ink: color de tacos y letras; la bola no cambia.
   function logoSvg(names, ink) {
     return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 314" width="360" height="314">' + names.map(function (n) {
-      return '<path fill="' + (n === "wine" ? "#962B42" : n === "white" || !ink ? "#FAF6F5" : ink) + '" fill-rule="evenodd" d="' + LOGO_PATHS[n] + '"/>';
+      return '<path fill="' + (n === "wine" ? "#962B42" : ink || "#FAF6F5") + '" fill-rule="evenodd" d="' + LOGO_PATHS[n] + '"/>';
     }).join("") + "</svg>";
   }
   var LOGO_COLOR_DATA_URL = "data:image/svg+xml," + encodeURIComponent(logoSvg(Object.keys(LOGO_PATHS)));
@@ -929,7 +955,17 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
      ------------------------------------------------------------------ */
 
   // Síncrono a propósito: el programa responde en milisegundos y así nadie toca dos veces.
+  // En el celular la misma pantalla solo mira: pide los datos cada pocos segundos y no puede cambiar nada.
+  var PHONE = location.hostname !== "app.localhost";
+  function phoneApi(path, body) {
+    var stop = new AbortController(), timer = setTimeout(function () { stop.abort(); }, 15000);
+    return fetch("/api/" + path, { method: "POST", body: JSON.stringify(body), signal: stop.signal })
+      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+      .finally(function () { clearTimeout(timer); });
+  }
+
   function api(path, body) {
+    if (PHONE) return { error: "Desde el celular solo se puede mirar" };
     try {
       var request = new XMLHttpRequest();
       request.open("POST", "/api/" + path, false);
@@ -943,8 +979,24 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
 
   var Store = function () {
     this.listeners = new Set();
-    this.load(api("estado"));
+    if (PHONE) { this.load({}); this.look(); setInterval(this.look.bind(this), 5000); }
+    else this.load(api("estado"));
   };
+  Store.prototype.look = function () {
+    var self = this, token = sessionStorage.getItem("ficha");
+    if (!token || this.looking || document.hidden) return;
+    this.looking = true;
+    return phoneApi("mirar", { token: token, seen: this.seen }).then(function (reply) {
+      if (reply.out) { self.leave(); return; }
+      self.lost = false; self.at = new Date().toISOString();
+      if (reply.state) { self.seen = reply.seen; self.state = reply.state; }
+    }, function () { self.lost = true; }).then(function () {
+      self.looking = false;
+      self.state = Object.assign({}, self.state); // vuelve a dibujar
+      self.emit();
+    });
+  };
+  Store.prototype.leave = function () { sessionStorage.removeItem("ficha"); this.seen = null; this.load({}); };
   // Reemplaza todo: al abrir, al desbloquear y al restaurar una copia.
   Store.prototype.load = function (reply) {
     this.locked = !!reply.locked;
@@ -1034,7 +1086,7 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
      ------------------------------------------------------------------ */
 
   function ticketWidthChars(state) {
-    return TICKET_WIDTHS[state.appSettings.ticket_width] || 42;
+    return TICKET_WIDTHS[state.appSettings.ticket_width] || 35;
   }
 
   function padLine(left, right, width) {
@@ -1062,8 +1114,15 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
     return new Array(width + 1).join(ch || "-");
   }
 
+  // DD/MM/YYYY HH:mm, igual que las boletas del programa.
+  function ticketStamp(d) {
+    function two(n) { return (n < 10 ? "0" : "") + n; }
+    return two(d.getDate()) + "/" + two(d.getMonth() + 1) + "/" + d.getFullYear() + " " + two(d.getHours()) + ":" + two(d.getMinutes());
+  }
+
   function buildTicketHeader(width, title) {
     return [
+      centerLine(ticketStamp(new Date()), width),
       divider(width, "="),
       centerLine(title, width),
       divider(width, "-")
@@ -1156,6 +1215,9 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
     var segments = state.appSettings.rate_mode === "current"
       ? [{ seconds: seconds, rate: rate.effectiveRate, pct: rate.adjustmentPct }]
       : playedSegments(state, table, atMs);
+    // Tiempo mínimo de juego: lo que falte se cobra a la última tarifa.
+    var missing = (state.appSettings.min_minutes || 0) * 60 - seconds, last = segments[segments.length - 1];
+    if (missing > 0) segments = segments.slice(0, -1).concat([last ? Object.assign({}, last, { seconds: last.seconds + missing }) : { seconds: missing, rate: rate.effectiveRate, pct: rate.adjustmentPct }]);
     // Se redondea cada tramo, no el total, para que las líneas sumen y la caja cuadre.
     segments = segments.map(function (s) { return Object.assign({ total: roundMoney((s.seconds / 3600) * s.rate) }, s); });
     var timeTotal = segments.reduce(function (sum, s) { return sum + s.total; }, 0);
@@ -1168,6 +1230,15 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
 
   function salesOf(state, registerId) {
     return state.sales.reduce(function (sum, s) { return s.cash_register_id === registerId ? sum + s.total : sum; }, 0);
+  }
+
+  // Efectivo de un turno, igual a `cash_of` en el programa: ventas en efectivo, deudas pagadas, ingresos y retiros.
+  function cashOf(state, registerId) {
+    var moves = (byId(state.cashRegisters, registerId) || {}).moves || [];
+    return state.sales.reduce(function (sum, s) {
+      if ((s.client_id ? s.paid_register_id : s.cash_register_id) !== registerId) return sum;
+      return sum + (s.payments ? s.payments.cash || 0 : s.total);
+    }, 0) + moves.reduce(function (sum, m) { return sum + (m.kind === "in" ? m.amount : -m.amount); }, 0);
   }
 
   function tablesInUse(state) {
@@ -1228,6 +1299,7 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
       receipt: "M6 2h12v20l-3-2-3 2-3-2-3 2V2Zm2 5h8M8 10h8M8 13h5",
       search: "M11 19a8 8 0 1 1 0-16 8 8 0 0 1 0 16Zm9 2-4.35-4.35",
       printer: "M6 9V4h12v5M6 18H4a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-2M6 14h12v7H6v-7Z",
+      users: "M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM2 21a7 7 0 0 1 14 0M16 3.5a4 4 0 0 1 0 7.5M18 15a7 7 0 0 1 4 6",
       cup: "M7 4h10v5a5 5 0 0 1-10 0V4ZM7 6H4a3 3 0 0 0 3 4M17 6h3a3 3 0 0 1-3 4M12 14v4M8 21a4 3 0 0 1 8 0H8Z",
       logout: "M15 17l5-5-5-5M20 12H9M12 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h7"
     };
@@ -1385,6 +1457,20 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
   }
   function justMoved(id) { return !!lastMove && Date.now() - lastMove.at < 1000 && lastMove.ids.indexOf(id) !== -1; }
 
+  // Mesas que no son de pool.
+  var TABLE_KINDS = { cartas: { name: "Cartas", color: "#1F4E5C" }, domino: { name: "Dominó", color: "#5C3A1F" } };
+
+  function KindMark(props) {
+    return h("svg", { x: props.x, y: props.y, viewBox: "0 0 40 40", width: props.size, height: props.size, "aria-hidden": true }, props.kind === "cartas"
+      ? h(React.Fragment, null,
+          h("rect", { x: 7, y: 7, width: 18, height: 26, rx: 3, fill: "#DAD5CB", transform: "rotate(-14 16 20)" }),
+          h("rect", { x: 15, y: 7, width: 18, height: 26, rx: 3, fill: "#FAF6F5", transform: "rotate(10 24 20)" }),
+          h("path", { d: "M24 26c-9-6-5-11-2-11 1.5 0 2 1.5 2 1.5s.5-1.5 2-1.5c3 0 7 5-2 11Z", fill: "#962B42", transform: "rotate(10 24 20)" }))
+      : h("g", { transform: "rotate(14 20 20)" },
+          h("rect", { x: 11, y: 3, width: 18, height: 34, rx: 3, fill: "#FAF6F5" }), h("path", { d: "M13 20h14", stroke: "#181A18", strokeWidth: 1.4 }),
+          [[16, 8], [24, 8], [20, 11.5], [16, 15], [24, 15], [16, 25], [24, 32]].map(function (p) { return h("circle", { key: p.join("-"), cx: p[0], cy: p[1], r: 1.9, fill: "#181A18" }); })));
+  }
+
   // La mesa vista desde arriba. Al jugar se enciende su lámpara; children va sobre el paño.
   function PoolTable(props) {
     var t = props.table, lamp = "lamp" + (props.scope || "") + t.id, shine = "shine" + (props.scope || "") + t.id;
@@ -1400,7 +1486,9 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
       var was = last.current;
       last.current = t.status;
       if (was === t.status || calm()) return;
-      if (was === "free" && justMoved(t.id)) {
+      if (t.kind) {
+        if (was === "free") { lampOn(ref.current, justMoved(t.id) ? FLIGHT : 0); textIn(ref.current, justMoved(t.id) ? FLIGHT : 0); }
+      } else if (was === "free" && justMoved(t.id)) {
         ref.current.querySelector(".pool-cue").animate({ opacity: [0, 0] }, FLIGHT);
         lampOn(ref.current, FLIGHT);
         textIn(ref.current, FLIGHT);
@@ -1420,10 +1508,10 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
         [31, 50, 69].map(function (y) { return [5.5, 194.5].map(function (x) { return dots([x], y); }); }),
         h("rect", { className: "pool-felt", x: 11, y: 11, width: 178, height: 78, rx: 2 }),
         h("rect", { className: "pool-lamp", x: 11, y: 11, width: 178, height: 78, rx: 2, fill: "url(#" + lamp + ")" }),
-        [12, 100, 188].map(function (x) {
+        t.kind ? null : [12, 100, 188].map(function (x) {
           return [12, 88].map(function (y) { return h("circle", { key: x + "-" + y, cx: x, cy: x === 100 ? (y < 50 ? 9 : 91) : y, r: 6, fill: "#0B0B0A" }); });
         }),
-        h("g", { className: "pool-objects" },
+        t.kind ? h("g", { className: "pool-objects" }, h(KindMark, { kind: t.kind, size: 34, x: 14, y: 33 })) : h("g", { className: "pool-objects" },
           RACK.map(function (b) { return sphere(b[0], "pool-fx pool-rack", b[1], b[2], 7, plain(BALL_COLORS[b[0]], "#fff", 3.1)); }),
           sphere("mine", "pool-ball", 28, 50, 9, h(PoolBall, { number: t.ball_icon, size: 20, x: -10, y: -10 })),
           sphere("cue", "pool-cue", 172, 50, 7, plain("#F4F1E8", "#A8323E", 1.1)),
@@ -1438,6 +1526,7 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
       type: props.type || "button",
       className: "btn btn-" + (props.variant || "primary") + (props.className ? " " + props.className : ""),
       onClick: props.onClick,
+      "aria-pressed": props["aria-pressed"],
       disabled: props.disabled
     }, props.icon ? h(Icon, { name: props.icon }) : null, props.children);
   }
@@ -1841,7 +1930,6 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
     lines.push(padLine("Ancho configurado", (state.appSettings && state.appSettings.ticket_width) || "80mm", width));
     lines.push(padLine("Columnas", width + " caracteres", width));
     lines.push(padLine("Caracteres esp.", "á é í ó ú ñ Ñ $ €", width));
-    lines.push(padLine("Fecha y hora", formatDateTime(nowISO()), width));
     lines.push(padLine("Operador", (user && user.full_name) || "Administrador", width));
     lines.push(divider(width, "="));
     lines.push(centerLine("Si lees esto completo, está bien", width));
@@ -2056,7 +2144,7 @@ void main() {
   color = vec4(c, 1.);
 }`;
 
-  function introOn(s) { return s.motion !== "off" && s.intro !== "off"; }
+  function introOn(s) { return !PHONE && s.motion !== "off" && s.intro !== "off"; }
 
   function span(t, from, to) { return Math.min(1, Math.max(0, (t - from) / (to - from))); }
   function outCubic(k) { return 1 - Math.pow(1 - k, 3); }
@@ -2243,6 +2331,15 @@ void main() {
 
     function submit(e) {
       e.preventDefault();
+      if (PHONE) {
+        setError("");
+        phoneApi("entrar", { user: username.trim(), password: password }).then(function (reply) {
+          if (reply.error) { setError(reply.error); return; }
+          sessionStorage.setItem("ficha", reply.token);
+          return store.look();
+        }).catch(function () { setError("No hay conexión con el salón. Revisa tu internet y que la app esté abierta en el PC"); });
+        return;
+      }
       var result = actions.login(username.trim(), password); // el rechazo también queda en el historial
       if (!result.ok) {
         setError(result.error);
@@ -2354,7 +2451,9 @@ void main() {
         h("h1", null, "Mesas"),
         h("p", null, count("active") + " en juego, " + count("paused") + " en pausa, " + count("free") + " libres" + (readOnly ? ", solo lectura" : ""))
       ),
-      readOnly || !state.currentCashRegisterId ? null : h(Button, { variant: "secondary", icon: "plus", onClick: function () { setCreating(true); } }, "Nueva mesa")
+      readOnly || !state.currentCashRegisterId ? null : h("div", { className: "actions" },
+        h(Button, { variant: "secondary", icon: "plus", onClick: function () { setCreating(true); } }, "Nueva mesa"),
+        h(Button, { variant: "secondary", icon: "receipt", onClick: props.goToSale }, "Venta directa"))
     );
 
     function grid() {
@@ -2384,7 +2483,7 @@ void main() {
       ),
       creating ? h(Modal, { title: "Nueva mesa", onClose: function () { setCreating(false); } },
         h(TableEditForm, {
-          initial: { name: "", color: "#1F5C42", ball_icon: "1", hourly_rate: 6000 }, canEditRate: user.role === "admin",
+          isNew: true, initial: { name: "", color: "#1F5C42", ball_icon: "1", hourly_rate: 6000 }, canEditRate: user.role === "admin",
           onCancel: function () { setCreating(false); },
           onSave: function (values) {
             if (run(actions.addTable(values), null, "Mesa creada")) setCreating(false);
@@ -2394,9 +2493,9 @@ void main() {
       payingTable ? h(CheckoutModal, {
         state: state, table: payingTable, at: paying.at,
         onClose: function () { setPaying(null); },
-        onConfirm: function () {
+        onConfirm: function (charge) {
           setPaying(null);
-          if (run(actions.payTable(payingTable.id, paying.at), props.requestPrint)) setSelected(null);
+          if (run(actions.payTable(payingTable.id, paying.at, charge), props.requestPrint)) setSelected(null);
         }
       }) : null
     );
@@ -2417,29 +2516,233 @@ void main() {
     }));
   }
 
+  /* ------------------------------------------------------------------
+     Cuentas de clientes: fiar, dividir y cobrar después
+     ------------------------------------------------------------------ */
+
+  var PAY_METHODS = [["cash", "Efectivo"], ["debit", "Débito"], ["credit", "Crédito"], ["transfer", "Transferencia"]];
+  function clientsByName(state) {
+    return (state.clients || []).slice().sort(function (a, b) { return a.name.localeCompare(b.name, "es"); });
+  }
+  function debtsOf(state, clientId) {
+    return state.sales.filter(function (s) { return s.client_id === clientId && s.status === "open"; });
+  }
+  function owed(sales) { return sales.reduce(function (sum, s) { return sum + s.total + (s.tip || 0); }, 0); }
+  function debtors(state) {
+    return clientsByName(state).map(function (c) {
+      var sales = debtsOf(state, c.id);
+      return { client: c, total: owed(sales), since: sales.length ? sales[0].created_at : null };
+    }).filter(function (d) { return d.total > 0; });
+  }
+  function debtNotice(state) {
+    var list = debtors(state);
+    if (!list.length) return "";
+    return (list.length === 1 ? list[0].client.name + " debe " : list.length + " clientes deben ")
+      + formatMoney(list.reduce(function (sum, d) { return sum + d.total; }, 0));
+  }
+
+  // Elegir un cliente de la lista o crearlo ahí mismo.
+  function ClientField(props) {
+    var _name = useState(""); var name = _name[0], setName = _name[1];
+    function add() {
+      if (!name.trim() || !run(actions.addClient({ name: name.trim() }), null, "Cliente creado")) return;
+      var list = store.getState().clients;
+      props.onChange(list[list.length - 1].id); setName("");
+    }
+    return h("div", { className: "stack" },
+      h(Field, { label: props.label }, h("select", { className: "input", value: props.value, onChange: function (e) { props.onChange(e.target.value); } },
+        h("option", { value: "" }, "Elige"),
+        (props.extra || []).map(function (o) { return h("option", { key: o[0], value: o[0] }, o[1]); }),
+        clientsByName(props.state).map(function (c) { return h("option", { key: c.id, value: c.id }, c.name); }))),
+      h("div", { className: "row" },
+        h(TextInput, { "aria-label": "Nombre del cliente nuevo", placeholder: "Cliente nuevo", value: name, maxLength: 80, onChange: function (e) { setName(e.target.value); } }),
+        h(Button, { variant: "secondary", disabled: !name.trim(), onClick: add }, "Crear"))
+    );
+  }
+
+  // Cómo se cobra: ahora, a la cuenta de un cliente o repartido entre dos.
+  function useCharge(state, total, askWaiter) {
+    var _mode = useState("now"); var mode = _mode[0], setMode = _mode[1];
+    var _who = useState(["", ""]); var who = _who[0], setWho = _who[1];
+    var _amounts = useState(null); var typed = _amounts[0], setTyped = _amounts[1];
+    var amounts = typed || [Math.floor(total / 2), total - Math.floor(total / 2)];
+    function pick(i) { return function (v) { var next = who.slice(); next[i] = v; setWho(next); }; }
+    function amount(i) { return function (v) { var next = amounts.slice(); next[i] = v; setTyped(next); }; }
+    var now = PAY_METHODS.map(function (m) { return ["now:" + m[0], "Paga ahora, " + m[1].toLowerCase()]; });
+    var sum = amounts[0] + amounts[1];
+    var _method = useState("cash"); var method = _method[0], setMethod = _method[1];
+    var _mix = useState({}); var mix = _mix[0], setMix = _mix[1];
+    var _tip = useState(0); var tip = mode === "now" ? _tip[0] : 0, setTip = _tip[1];
+    var _waiter = useState(""); var waiter = _waiter[0], setWaiter = _waiter[1];
+    var waiters = state.waiters || [], due = total + tip;
+    var mixed = PAY_METHODS.reduce(function (sum, m) { return sum + (mix[m[0]] || 0); }, 0);
+
+    var value = null, ready = true;
+    if (mode === "now" && (method !== "cash" || tip || waiter)) {
+      var payments = {};
+      if (method === "mixed") payments = mix; else payments[method] = due;
+      value = { payments: payments, tip: tip };
+      if (waiter) value.waiter_id = waiter;
+    }
+    if (mode === "now") ready = method !== "mixed" || mixed === due;
+    if (mode === "account") { value = { client_id: who[0] }; ready = !!who[0] && who[0].indexOf("now:") !== 0; if (waiter) value.waiter_id = waiter; }
+    // Con meseros anotados, la mesa se cobra diciendo quién la atendió.
+    if (askWaiter && waiters.length && mode !== "split" && !waiter) ready = false;
+    if (mode === "split") {
+      value = { split: [0, 1].map(function (i) {
+        return who[i].indexOf("now:") === 0 ? { method: who[i].slice(4), amount: amounts[i] } : { client_id: who[i], amount: amounts[i] };
+      }) };
+      ready = !!who[0] && !!who[1] && sum === total && (who[0].indexOf("now:") !== 0 || who[1].indexOf("now:") !== 0) && (who[0] !== who[1]);
+    }
+    var node = h("div", { className: "stack" },
+      h("div", null, h(Segmented, {
+        label: "Cobro", value: mode, onChange: function (m) { setMode(m); setWho(["", ""]); setTyped(null); },
+        options: [{ value: "now", label: "Pagar ahora" }, { value: "account", label: "A cuenta" }, { value: "split", label: "Dividir entre 2" }]
+      })),
+      waiters.length && mode !== "split" ? h(Field, { label: "Mesero" }, h("select", { className: "input", value: waiter, onChange: function (e) { setWaiter(e.target.value); } },
+        h("option", { value: "" }, "Elige"),
+        waiters.map(function (w) { return h("option", { key: w.id, value: w.id }, w.name); }))) : null,
+      mode === "now" ? h(Field, { label: "Medio de pago" }, h("select", { className: "input pay-method", value: method, onChange: function (e) { setMethod(e.target.value); setMix({}); } },
+        PAY_METHODS.concat([["mixed", "Varios medios"]]).map(function (m) { return h("option", { key: m[0], value: m[0] }, m[1]); }))) : null,
+      mode === "now" && method === "mixed" ? PAY_METHODS.map(function (m) {
+        return h(Field, { key: m[0], label: m[1] }, h(NumberInput, { value: mix[m[0]] || 0, onChange: function (v) { var next = Object.assign({}, mix); next[m[0]] = v; setMix(next); } }));
+      }) : null,
+      mode === "now" && method === "mixed" && mixed !== due ? h("p", { className: "muted", role: "alert" }, "Suman " + formatMoney(mixed) + " de " + formatMoney(due)) : null,
+      mode === "now" && waiters.length ? h(Field, { label: "Propina" }, h("div", { className: "row" },
+        h(NumberInput, { step: MONEY_STEP, value: tip, onChange: setTip }),
+        h(Button, { variant: "secondary", onClick: function () { setTip(roundMoney(total * 0.1)); } }, "10%"))) : null,
+      mode === "account" ? h(ClientField, { state: state, label: "Cliente", value: who[0], onChange: pick(0) }) : null,
+      mode === "split" ? [0, 1].map(function (i) {
+        return h("div", { key: i, className: "stack" },
+          h(ClientField, { state: state, label: "Parte " + (i + 1), extra: now, value: who[i], onChange: pick(i) }),
+          h(Field, { label: "Monto " + (i + 1) }, h(NumberInput, { value: amounts[i], onChange: amount(i) })));
+      }) : null,
+      mode === "split" && sum !== total ? h("p", { className: "muted", role: "alert" }, "Las partes suman " + formatMoney(sum) + " y la cuenta es " + formatMoney(total)) : null
+    );
+    return { node: node, value: value, ready: ready, mode: mode, due: mode === "now" ? due : total,
+      reset: function () { setMode("now"); setWho(["", ""]); setTyped(null); setMethod("cash"); setMix({}); setTip(0); setWaiter(""); } };
+  }
+
+  function saleTitle(state, s) {
+    var table = s.table_id && byId(state.tables, s.table_id);
+    var session = s.session_id && byId(state.sessions, s.session_id);
+    return (s.ref || (table ? table.name : "Venta directa")) + (session ? ", " + formatDuration(session.accumulated_seconds) + " de juego" : "");
+  }
+  function saleItems(s) { return (s.items || []).map(function (i) { return i.quantity + " × " + i.name; }).join(", "); }
+
+  function buildAccountTicket(state, client) {
+    var width = ticketWidthChars(state), sales = debtsOf(state, client.id);
+    var lines = buildTicketHeader(width, "CUENTA DE CLIENTE");
+    lines.push(centerLine(client.name, width));
+    sales.forEach(function (s) {
+      lines.push(divider(width, "-"));
+      lines.push(padLine(formatDateTime(s.created_at), "", width));
+      lines.push(padLine(saleTitle(state, s), "", width));
+      (s.items || []).forEach(function (i) { lines.push(padLine(i.quantity + " x " + i.name, formatMoney(i.quantity * i.unit_price), width)); });
+      lines.push(padLine("Cargo", formatMoney(s.total + (s.tip || 0)), width));
+    });
+    lines.push(divider(width, "="));
+    lines.push(padLine("TOTAL ADEUDADO", formatMoney(owed(sales)), width));
+    return { eventKey: "account", title: "Cuenta de " + client.name, lines: lines };
+  }
+
+  function AccountModal(props) {
+    var state = props.state, client = props.client, debts = debtsOf(state, client.id);
+    var _method = useState("cash"); var method = _method[0], setMethod = _method[1];
+    var paid = state.sales.filter(function (s) { return s.client_id === client.id && s.status === "paid"; }).slice(-20).reverse();
+    var payouts = (state.machinePayouts || []).filter(function (p) { return p.client_id === client.id; }).slice(-20).reverse();
+    var canPay = !props.readOnly && !!state.currentCashRegisterId;
+    var _edit = useState(null); var edit = _edit[0], setEdit = _edit[1];
+    var canEdit = !props.readOnly && props.user.role === "admin";
+    function pay(sale) {
+      var amount = sale ? sale.total + (sale.tip || 0) : owed(debts);
+      if (!confirm("¿Registrar el pago de " + formatMoney(amount) + " de " + client.name + "?")) return;
+      run(actions.payDebt(client.id, method, sale ? sale.id : null), null, "Pago registrado");
+    }
+    function row(s, right) {
+      return h("div", { key: s.id, className: "row" },
+        h("div", { style: { flex: 1 } }, saleTitle(state, s), h("div", { className: "muted" }, formatDateTime(s.created_at) + (saleItems(s) ? ". " + saleItems(s) : ""))),
+        h("span", { className: "num" }, formatMoney(s.total + (s.tip || 0))), right);
+    }
+    return h(Modal, { title: client.name, wide: true, onClose: props.onClose },
+      h("div", { className: "stack" },
+        h(Bill, { rows: [["Saldo pendiente", formatMoney(owed(debts))]] }),
+        canEdit && !edit ? h("div", { className: "actions" }, h(Button, { variant: "ghost", onClick: function () { setEdit(client); } }, "Editar datos")) : null,
+        edit ? h("form", { className: "stack", onSubmit: function (e) { e.preventDefault(); if (run(actions.updateClient(client.id, edit), null, "Cliente actualizado")) setEdit(null); } },
+          [["name", "Nombre"], ["nick", "Apodo"], ["rut", "RUT, sin dígito verificador"], ["phone", "Teléfono"], ["email", "Correo"], ["notes", "Observación"]].map(function (k) {
+            return h(Field, { key: k[0], label: k[1] }, h(TextInput, { value: edit[k[0]] || "", onChange: function (e) { var next = Object.assign({}, edit); next[k[0]] = e.target.value; setEdit(next); } }));
+          }),
+          h("div", { className: "actions" }, h(Button, { type: "submit" }, "Guardar cliente"))) : null,
+        debts.map(function (s) { return row(s, canPay ? h(Button, { variant: "ghost", onClick: function () { pay(s); } }, "Pagar este") : null); }),
+        debts.length && !state.currentCashRegisterId ? h("p", { className: "muted" }, "Abre la caja para registrar un pago") : null,
+        debts.length ? h("div", { className: "actions" },
+          h(Button, { variant: "secondary", icon: "receipt", onClick: function () { printTicket(buildAccountTicket(state, client)); } }, "Imprimir cuenta"),
+          canPay ? h("select", { className: "input", "aria-label": "Medio de pago", style: { width: "auto" }, value: method, onChange: function (e) { setMethod(e.target.value); } },
+            PAY_METHODS.map(function (m) { return h("option", { key: m[0], value: m[0] }, m[1]); })) : null,
+          canPay ? h(Button, { onClick: function () { pay(null); } }, "Pagar todo") : null) : null,
+        paid.length ? h("h3", null, "Pagado") : null,
+        paid.map(function (s) { return row(s, h(Tag, { tone: "ok" }, "Pagado " + formatDateTime(s.paid_at))); }),
+        payouts.length ? h("h3", null, "Pagos de máquinas a este cliente") : null,
+        payouts.map(function (p) {
+          return h("div", { key: p.id, className: "row" },
+            h("div", { style: { flex: 1 } }, p.reason, h("div", { className: "muted" }, formatDateTime(p.at))),
+            h("span", { className: "num" }, formatMoney(p.amount)));
+        })
+      )
+    );
+  }
+
+  function ClientesView(props) {
+    var state = props.state;
+    var _tab = useState("debt"); var tab = _tab[0], setTab = _tab[1];
+    var _open = useState(null); var open = _open[0], setOpen = _open[1];
+    var _new = useState(""); var picked = _new[0], setPicked = _new[1];
+    var rows = tab === "debt" ? debtors(state) : clientsByName(state).map(function (c) {
+      var sales = debtsOf(state, c.id);
+      return { client: c, total: owed(sales), since: sales.length ? sales[0].created_at : null };
+    });
+    var client = open && byId(state.clients, open);
+
+    return h("div", { className: "view" },
+      h("div", { className: "view-head" }, h("h1", null, "Clientes")),
+      h("div", null, h(Segmented, { label: "Lista", value: tab, onChange: setTab, options: [{ value: "debt", label: "Deudores pendientes" }, { value: "all", label: "Todos" }] })),
+      tab === "all" && !props.readOnly ? h("div", { className: "narrow" }, h(ClientField, { state: state, label: "Buscar o crear cliente", value: picked, onChange: function (id) { setPicked(id); setOpen(id || null); } })) : null,
+      rows.length === 0 ? h(Empty, { text: tab === "debt" ? "Nadie debe dinero" : "Todavía no hay clientes" }) :
+        h("section", { className: "panel narrow" }, h("div", { className: "panel-body" }, rows.map(function (d) {
+          return h("div", { key: d.client.id, className: "row" },
+            h("div", { style: { flex: 1 } }, d.client.name, d.since ? h("div", { className: "muted" }, "Debe desde " + formatDateTime(d.since)) : null),
+            h("span", { className: "num" }, formatMoney(d.total)),
+            h(Button, { variant: "ghost", onClick: function () { setOpen(d.client.id); } }, "Ver cuenta"));
+        }))),
+      client ? h(AccountModal, { state: state, user: props.user, client: client, readOnly: props.readOnly, onClose: function () { setOpen(null); setPicked(""); } }) : null
+    );
+  }
+
   function CheckoutModal(props) {
     var bill = tableBill(props.state, props.table, props.at);
+    var charge = useCharge(props.state, bill.grandTotal, true);
     return h(Modal, { title: "Cobrar " + props.table.name, onClose: props.onClose },
       h("div", { className: "stack" },
         h(Bill, { rows: billRows(bill), total: bill.grandTotal }),
         h("p", { className: "muted" }, "Cuenta calculada a las " + formatTime(props.at)),
+        charge.node,
         h("div", { className: "actions" },
           h(Button, { variant: "ghost", onClick: props.onClose }, "Volver"),
-          h(Button, { className: "btn-big", onClick: props.onConfirm }, "Cobrar " + formatMoney(bill.grandTotal))
+          h(Button, { className: "btn-big", disabled: !charge.ready, onClick: function () { props.onConfirm(charge.value); } },
+            (charge.mode === "account" ? "Cargar " : "Cobrar ") + formatMoney(charge.due))
         )
       )
     );
   }
 
   function shiftRows(state, register) {
-    var sales = salesOf(state, register.id);
+    var sales = salesOf(state, register.id), cash = cashOf(state, register.id);
     return [
       ["Abierta por", (byId(state.users, register.opened_by) || { full_name: "Usuario eliminado" }).full_name],
       ["Desde", formatDateTime(register.opened_at)],
       ["Efectivo inicial", formatMoney(register.initial_cash)],
-      ["Ventas del turno", formatMoney(sales)],
-      ["Efectivo esperado", formatMoney(register.initial_cash + sales)]
-    ];
+      ["Ventas del turno", formatMoney(sales)]
+    ].concat(cash === sales ? [] : [["Entró en efectivo", formatMoney(cash)]], [["Efectivo esperado", formatMoney(register.initial_cash + cash)]]);
   }
 
   function ShiftPanel(props) {
@@ -2521,14 +2824,27 @@ void main() {
     var _color = useState(props.initial.color); var color = _color[0], setColor = _color[1];
     var _ball = useState(props.initial.ball_icon); var ball = _ball[0], setBall = _ball[1];
     var _rate = useState(props.initial.hourly_rate); var rate = _rate[0], setRate = _rate[1];
+    var _kind = useState(props.initial.kind || "pool"); var kind = _kind[0], setKind = _kind[1];
+    function choose(next) {
+      setKind(next);
+      setColor((TABLE_KINDS[next] || props.initial).color);
+      var ready = Object.keys(TABLE_KINDS).map(function (k) { return TABLE_KINDS[k].name; });
+      if (!name.trim() || ready.indexOf(name) !== -1) setName(TABLE_KINDS[next] ? TABLE_KINDS[next].name : "");
+    }
 
-    return h("form", { className: "stack", onSubmit: function (e) { e.preventDefault(); props.onSave({ name: name.trim(), color: color, ball_icon: ball, hourly_rate: rate }); } },
+    return h("form", { className: "stack", onSubmit: function (e) {
+      e.preventDefault();
+      var values = { name: name.trim(), color: color, ball_icon: ball, hourly_rate: rate };
+      if (props.isNew && kind !== "pool") values.kind = kind;
+      props.onSave(values);
+    } },
+      props.isNew ? h("div", null, h(Segmented, { label: "Tipo de mesa", value: kind, onChange: choose, options: [{ value: "pool", label: "Pool" }, { value: "cartas", label: "Cartas" }, { value: "domino", label: "Dominó" }] })) : null,
       h("div", { className: "row" },
         h(Field, { label: "Nombre" }, h(TextInput, { value: name, placeholder: "Mesa 5", onChange: function (e) { setName(e.target.value); } })),
         h("label", null, h("span", { className: "field-label" }, "Paño"),
           h("input", { type: "color", className: "input input-color", style: { display: "block", marginTop: 6 }, value: color, onChange: function (e) { setColor(e.target.value); } }))
       ),
-      h(Field, { label: "Bola", group: true },
+      kind !== "pool" ? null : h(Field, { label: "Bola", group: true },
         h("div", { className: "picker" }, BALL_ICONS.map(function (n) {
           return h("button", { key: n, type: "button", "aria-pressed": ball === n, onClick: function () { setBall(n); } }, h(PoolBall, { number: n, size: 30 }));
         }))
@@ -2555,6 +2871,7 @@ void main() {
     var lines = products.filter(function (p) { return cart[p.id]; });
     var total = lines.reduce(function (sum, p) { return sum + p.price * cart[p.id]; }, 0);
     var categories = Array.from(new Set(products.map(function (p) { return p.category; })));
+    var charge = useCharge(props.state, total);
 
     if (!products.length) return h(Empty, { text: "No hay productos en el inventario" });
 
@@ -2581,10 +2898,12 @@ void main() {
       })),
       h("div", { className: "sell-foot" },
         h(Bill, { rows: lines.map(function (p) { return [cart[p.id] + " × " + p.name, formatMoney(p.price * cart[p.id])]; }), total: total }),
+        props.charge && lines.length ? charge.node : null,
         h(Button, {
-          className: "btn-block btn-big", disabled: !lines.length,
+          className: "btn-block btn-big", disabled: !lines.length || !charge.ready,
           onClick: function () {
-            var ok = props.onSell(lines.map(function (p) { return { productId: p.id, quantity: cart[p.id] }; }));
+            var ok = props.onSell(lines.map(function (p) { return { productId: p.id, quantity: cart[p.id] }; }), charge.value);
+            if (ok) charge.reset();
             if (ok) setCart({}); // sin esto un segundo toque repetiría la venta
           }
         }, props.submitLabel)
@@ -2600,7 +2919,7 @@ void main() {
       h("p", { className: "muted" }, "El tiempo y el consumo de " + props.table.name + " pasan a la mesa que elijas."),
       h("div", { className: "picker" }, free.map(function (t) {
         return h("button", { key: t.id, type: "button", "aria-pressed": target === t.id, onClick: function () { setTarget(t.id); } },
-          h(PoolBall, { number: t.ball_icon, size: 28 }), t.name);
+          t.kind ? h(KindMark, { kind: t.kind, size: 28 }) : h(PoolBall, { number: t.ball_icon, size: 28 }), t.name);
       })),
       h(Button, { onClick: function () { props.onMigrate(target); } }, "Mover cuenta")
     );
@@ -2616,8 +2935,8 @@ void main() {
       h("div", { className: "view-head" }, h("div", null, h("h1", null, "Venta directa"), h("p", null, "Productos de mostrador, sin mesa"))),
       state.currentCashRegisterId
         ? h(SellForm, {
-            state: state, wide: true, submitLabel: "Cobrar",
-            onSell: function (cart) { return run(actions.directSale(cart), props.requestPrint, "Venta registrada"); }
+            state: state, wide: true, submitLabel: "Cobrar", charge: true,
+            onSell: function (cart, charge) { return run(actions.directSale(cart, charge), props.requestPrint, "Venta registrada"); }
           })
         : h(NeedCash, props)
     );
@@ -2724,24 +3043,47 @@ void main() {
     var v = _v[0];
     function set(key) { return function (value) { var patch = {}; patch[key] = value; _v[1](Object.assign({}, v, patch)); }; }
     function text(key) { return function (e) { set(key)(e.target.value); }; }
+    var all = store.getState(), cats = all.categories || [];
+    var top = cats.filter(function (c) { return !c.parent && c.name === (v.category || "").toUpperCase(); })[0];
+    var subs = top ? cats.filter(function (c) { return c.parent === top.id; }) : [];
+    var parts = v.components || [];
+    var bases = all.products.filter(function (p) { return p.id !== v.id && !(p.components || []).length; });
 
     return h(Modal, { title: props.product ? "Editar producto" : "Nuevo producto", onClose: props.onClose },
       h("form", {
         className: "stack",
         onSubmit: function (e) {
           e.preventDefault();
-          props.onSave({ name: v.name.trim(), category: v.category.trim() || "General", price: v.price, stock: v.stock, low_stock_threshold: v.low_stock_threshold });
+          var values = { name: v.name.trim(), category: v.category.trim() || "General", price: v.price, stock: v.stock, low_stock_threshold: v.low_stock_threshold };
+          if (v.subcategory !== undefined) values.subcategory = v.subcategory;
+          if ((v.code || "").trim()) values.code = v.code.trim();
+          if (v.components) values.components = parts.filter(function (c) { return c.product_id && c.quantity > 0; });
+          props.onSave(values);
         }
       },
         h(Field, { label: "Nombre" }, h(TextInput, { value: v.name, onChange: text("name") })),
         h("div", { className: "row" },
-          h(Field, { label: "Categoría" }, h(TextInput, { value: v.category, onChange: text("category") })),
+          h(Field, { label: "Categoría" }, h(TextInput, { value: v.category, list: "categorias", onChange: text("category") })),
           h(Field, { label: "Precio" }, h(NumberInput, { step: MONEY_STEP, value: v.price, onChange: set("price") }))
         ),
         h("div", { className: "row" },
           h(Field, { label: "Stock actual" }, h(NumberInput, { value: v.stock, onChange: set("stock") })),
           h(Field, { label: "Avisar bajo" }, h(NumberInput, { value: v.low_stock_threshold, onChange: set("low_stock_threshold") }))
         ),
+        h("datalist", { id: "categorias" }, cats.filter(function (c) { return !c.parent; }).map(function (c) { return h("option", { key: c.id, value: c.name }); })),
+        h("div", { className: "row" },
+          h(Field, { label: "Código (opcional)" }, h(TextInput, { value: v.code || "", maxLength: 40, onChange: text("code") })),
+          subs.length ? h(Field, { label: "Subcategoría" }, h("select", { className: "input", value: v.subcategory || "", onChange: text("subcategory") },
+            h("option", { value: "" }, "Ninguna"), subs.map(function (c) { return h("option", { key: c.id, value: c.name }, c.name); }))) : null),
+        parts.map(function (part, i) {
+          function change(patch) { set("components")(parts.map(function (c, j) { return j === i ? Object.assign({}, c, patch) : c; })); }
+          return h("div", { key: i, className: "row" },
+            h("select", { className: "input", "aria-label": "Producto base", value: part.product_id, onChange: function (e) { change({ product_id: e.target.value }); } },
+              h("option", { value: "" }, "Elige producto base"), bases.map(function (p) { return h("option", { key: p.id, value: p.id }, p.name); })),
+            h(NumberInput, { value: part.quantity, onChange: function (n) { change({ quantity: n }); } }),
+            h(Button, { variant: "ghost", onClick: function () { set("components")(parts.filter(function (c, j) { return j !== i; })); } }, "Quitar"));
+        }),
+        h("div", null, h(Button, { variant: "ghost", onClick: function () { set("components")(parts.concat([{ product_id: "", quantity: 1 }])); } }, "Agregar producto base")),
         h("div", { className: "actions" },
           props.onDelete ? h(Button, { variant: "ghost", className: "push", onClick: props.onDelete }, "Eliminar") : null,
           h(Button, { type: "submit", disabled: !v.name.trim() }, "Guardar")
@@ -3249,6 +3591,7 @@ void main() {
     var sorted = sortByDateDesc(state.notifications, "created_at");
     return h("div", { className: "view" },
       h("h1", null, "Avisos"),
+      debtNotice(state) ? h("p", { role: "status" }, h(Tag, { tone: "bad" }, debtNotice(state)), " Detalle en Clientes") : null,
       h("form", {
         className: "row narrow",
         onSubmit: function (e) {
@@ -3280,6 +3623,7 @@ void main() {
     reservation_create: "Reserva creada", reservation_delete: "Reserva eliminada",
     schedule_create: "Horario creado", schedule_delete: "Horario eliminado", rate_mode_update: "Forma de cobro",
     user_create: "Usuario creado", user_update: "Usuario editado", user_delete: "Usuario eliminado",
+    cash_move: "Retiro o ingreso", machines_update: "Dinero de máquinas", machines_payout: "Pago de máquinas", old_app_sync: "Sincronización", phone_link: "Link del celular", debt_paid: "Deuda pagada", sale_void: "Venta anulada", classic_edit: "Ajuste clásico",
     tournament_create: "Torneo creado", tournament_score: "Resultado de torneo", tournament_clear: "Resultado borrado", tournament_place: "Mesa de torneo", tournament_close: "Torneo terminado",
     notification: "Aviso", print_setting_update: "Ajuste de impresión", app_settings_update: "Ajuste general"
   };
@@ -3390,9 +3734,100 @@ void main() {
     );
   }
 
+  function CashModal(props) {
+    var _way = useState("in"); var way = _way[0], setWay = _way[1];
+    var _qty = useState(0); var qty = _qty[0], setQty = _qty[1];
+    var _reason = useState(""); var reason = _reason[0], setReason = _reason[1];
+    var after = way === "set" ? qty : props.cash + (way === "in" ? qty : -qty);
+    var ready = (way === "set" ? after !== props.cash : qty > 0) && after >= 0 && (props.machines || reason.trim());
+
+    return h(Modal, { title: props.machines ? "Dinero para máquinas" : "Modificar dinero", onClose: props.onClose },
+      h("form", { className: "stack", onSubmit: function (e) { e.preventDefault(); if (ready) props.onSave(way, qty, reason.trim()); } },
+        h("div", null, h(Segmented, {
+          label: "Movimiento", value: way, onChange: setWay,
+          options: [{ value: "in", label: "Ingresar" }, { value: "out", label: "Retirar" }].concat(props.machines ? [{ value: "set", label: "Fijar total" }] : [])
+        })),
+        h(Field, { label: "Monto" }, h(NumberInput, { step: MONEY_STEP, value: qty, onChange: setQty })),
+        h(Field, { label: props.machines ? "Nota (opcional)" : "Motivo" }, h(TextInput, { value: reason, maxLength: 200, onChange: function (e) { setReason(e.target.value); } })),
+        h(Bill, { rows: [[props.machines ? "Disponible ahora" : "En caja ahora", formatMoney(props.cash)], ["Quedará en", after < 0 ? "No alcanza" : formatMoney(after)]] }),
+        h("p", { className: "muted" }, "Queda en el historial con tu nombre y el administrador lo revisa"),
+        h("div", { className: "actions" }, h(Button, { type: "submit", disabled: !ready }, "Guardar cambio"))
+      )
+    );
+  }
+
+  function PayoutModal(props) {
+    var state = props.state;
+    var _qty = useState(0); var qty = _qty[0], setQty = _qty[1];
+    var _who = useState(""); var who = _who[0], setWho = _who[1];
+    var _reason = useState(""); var reason = _reason[0], setReason = _reason[1];
+    var favorites = clientsByName(state).filter(function (c) { return c.favorite_machines; });
+    var after = (state.machinesCash || 0) - qty;
+    var ready = qty > 0 && after >= 0 && who && reason.trim();
+
+    return h(Modal, { title: "Pagar desde máquinas", onClose: props.onClose },
+      h("form", { className: "stack", onSubmit: function (e) {
+        e.preventDefault();
+        if (ready && run(actions.payMachines(who, qty, reason.trim()), null, "Pago registrado")) props.onClose();
+      } },
+        h(Field, { label: "Monto a pagar" }, h(NumberInput, { step: MONEY_STEP, value: qty, onChange: setQty })),
+        favorites.length ? h("div", { className: "actions" }, favorites.map(function (c) {
+          return h(Button, { key: c.id, variant: who === c.id ? "secondary" : "ghost", "aria-pressed": who === c.id, onClick: function () { setWho(c.id); } }, "★ " + c.name);
+        })) : null,
+        h(ClientField, { state: state, label: "A quién se le paga", value: who, onChange: setWho }),
+        h(Field, { label: "Motivo" }, h(TextInput, { value: reason, maxLength: 200, onChange: function (e) { setReason(e.target.value); } })),
+        h(Bill, { rows: [["Disponible ahora", formatMoney(state.machinesCash || 0)], ["Quedará en", after < 0 ? "No alcanza" : formatMoney(after)]] }),
+        h("div", { className: "actions" }, h(Button, { type: "submit", disabled: !ready }, "Pagar"))
+      )
+    );
+  }
+
+  function MaquinasView(props) {
+    var state = props.state, cash = state.machinesCash || 0;
+    var _editing = useState(false); var editing = _editing[0], setEditing = _editing[1];
+    var _paying = useState(false); var paying = _paying[0], setPaying = _paying[1];
+    var recent = state.logs.filter(function (l) { return l.action === "machines_update" || l.action === "machines_payout"; }).slice(-10).reverse();
+    var clients = clientsByName(state).sort(function (a, b) { return !!b.favorite_machines - !!a.favorite_machines; });
+
+    return h("div", { className: "view" },
+      h("div", { className: "view-head" }, h("h1", null, "Máquinas")),
+      h("section", { className: "panel narrow" },
+        h("div", { className: "panel-head" }, h("h2", null, "Disponible para máquinas")),
+        h("div", { className: "panel-body" },
+          h(Bill, { rows: [["Cantidad actual", formatMoney(cash)]] }),
+          props.readOnly ? null : h("div", { className: "actions" },
+            h(Button, { variant: "secondary", onClick: function () { setEditing(true); } }, "Modificar"),
+            h(Button, { onClick: function () { setPaying(true); } }, "Pagar"))
+        )
+      ),
+      h("h2", null, "Favoritos en las máquinas"),
+      clients.length === 0 ? h(Empty, { text: "Todavía no hay clientes. Se crean al pagar o en Clientes" }) :
+        h("section", { className: "panel narrow" }, h("div", { className: "panel-body" }, clients.map(function (c) {
+          return h("div", { key: c.id, className: "row" },
+            h("span", { style: { flex: 1 } }, c.name),
+            h(Button, { variant: "ghost", disabled: props.readOnly, "aria-pressed": !!c.favorite_machines, onClick: function () { run(actions.setMachineFavorite(c.id, !c.favorite_machines)); } },
+              c.favorite_machines ? "★ Favorito" : "☆ Marcar"));
+        }))),
+      h("h2", null, "Últimos cambios"),
+      recent.length === 0 ? h(Empty, { text: "Todavía no hay cambios" }) :
+        h("section", { className: "panel narrow" }, h("div", { className: "panel-body" },
+          recent.map(function (l, i) {
+            return h("p", { key: i }, h("span", { className: "muted" }, formatDateTime(l.created_at) + ", " + l.user_name + ". "), l.description);
+          }))),
+      editing ? h(CashModal, {
+        machines: true, cash: cash, onClose: function () { setEditing(false); },
+        onSave: function (way, amount, note) {
+          if (run(actions.setMachines(way, amount, note), null, "Cantidad guardada")) setEditing(false);
+        }
+      }) : null,
+      paying ? h(PayoutModal, { state: state, onClose: function () { setPaying(false); } }) : null
+    );
+  }
+
   function CajaView(props) {
     var state = props.state, user = props.user, readOnly = props.readOnly;
     var _closing = useState(false); var closing = _closing[0], setClosing = _closing[1];
+    var _moving = useState(false); var moving = _moving[0], setMoving = _moving[1];
     var register = state.currentCashRegisterId ? byId(state.cashRegisters, state.currentCashRegisterId) : null;
     var past = sortByDateDesc(state.cashRegisters.filter(function (r) { return r.status === "closed"; }), "closed_at");
     var busy = tablesInUse(state);
@@ -3405,8 +3840,14 @@ void main() {
             h("div", { className: "panel-head" }, h("h2", null, "Turno en curso")),
             h("div", { className: "panel-body" },
               h(Bill, { rows: shiftRows(state, register) }),
+              (register.moves || []).slice().reverse().map(function (m, i) {
+                return h("div", { key: i, className: "row" },
+                  h("div", { style: { flex: 1 } }, (m.kind === "in" ? "Ingreso: " : "Retiro: ") + m.note, h("div", { className: "muted" }, formatDateTime(m.at))),
+                  h("span", { className: "num" }, formatMoney(m.amount)));
+              }),
               readOnly ? null : h("div", { className: "actions" },
                 busy.length ? h("p", { className: "muted push" }, "Para cerrar, cobra antes: " + busy.join(", ")) : null,
+                h(Button, { variant: "secondary", onClick: function () { setMoving(true); } }, "Modificar dinero"),
                 h(Button, { variant: "danger", disabled: busy.length > 0, onClick: function () { setClosing(true); } }, "Cerrar caja"))
             )
           )
@@ -3428,7 +3869,7 @@ void main() {
         h("div", { className: "list list--shifts" },
           h("div", { className: "list-head" }, h("span", null, "Turno"), ["Inicial", "Ventas", "Contado", "Diferencia"].map(function (t) { return h("span", { key: t, className: "r" }, t); })),
           past.map(function (r) {
-            var sales = salesOf(state, r.id), diff = r.final_cash - r.initial_cash - sales;
+            var sales = salesOf(state, r.id), diff = r.final_cash - r.initial_cash - cashOf(state, r.id);
             return h("div", { key: r.id },
               h("span", { className: "num" }, formatDateTime(r.opened_at) + " a " + formatTime(r.closed_at)),
               h("span", { className: "num r", "data-label": "Inicial" }, formatMoney(r.initial_cash)),
@@ -3439,10 +3880,17 @@ void main() {
           })
         ),
 
+      moving && register ? h(CashModal, {
+        cash: register.initial_cash + cashOf(state, register.id), onClose: function () { setMoving(false); },
+        onSave: function (way, amount, reason) {
+          if (run(actions.addCashMove(way, amount, reason), null, "Caja modificada")) setMoving(false);
+        }
+      }) : null,
+
       closing && register ? h(Modal, { title: "Cerrar caja", wide: true, onClose: function () { setClosing(false); } },
         h(CashWizard, {
           blind: user.role !== "admin", products: state.products, cashLabel: "Efectivo contado", submitLabel: "Cerrar caja", danger: true,
-          summary: shiftRows(state, register).slice(2), expected: register.initial_cash + salesOf(state, register.id),
+          summary: shiftRows(state, register).slice(2), expected: register.initial_cash + cashOf(state, register.id),
           onDone: function (cash, snapshot, detail) {
             setClosing(false);
             run(actions.closeCashRegister({ finalCash: cash, cashDetail: detail, inventorySnapshot: snapshot }), props.requestPrint, "Caja cerrada");
@@ -3603,6 +4051,10 @@ void main() {
     }
     return h("section", { className: "stack" },
       h("h2", null, "Apariencia"),
+      h(Field, { label: "Interfaz", group: true },
+        h(Segmented, { value: "new", options: [{ value: "new", label: "Nueva" }, { value: "classic", label: "Clásica" }], onChange: function (v) {
+          if (v === "classic" && confirm("¿Cambiar a la interfaz clásica? Tiene el mismo diseño, con el menú y los botones ordenados como en la app anterior. Para volver, usa \"Interfaz nueva\" en el menú.")) set({ interface: v });
+        } })),
       h(Field, { label: "Tema", group: true },
         h(Segmented, { value: s.theme, options: [{ value: "dark", label: "Oscuro" }, { value: "light", label: "Claro" }], onChange: function (v) { set({ theme: v }); } })),
       s.theme === "light" ? h(Field, { label: "Barra lateral", group: true },
@@ -3617,6 +4069,63 @@ void main() {
       h("div", { className: "picker" }, color("primary_color", "Botones"), color("accent_color", "Detalles"), color("secondary_color", "Avisos")),
       h("div", null, h(Button, { variant: "secondary", onClick: function () { set(Object.assign({ theme: "dark" }, DEFAULT_COLORS)); } }, "Volver a los colores originales"))
     );
+  }
+
+  // Trae los datos de la app anterior del salón. Primero muestra qué cambiaría.
+  function OldAppSync() {
+    var _busy = useState(""); var busy = _busy[0], setBusy = _busy[1];
+    var _changes = useState(null); var changes = _changes[0], setChanges = _changes[1];
+    function ask(confirm) {
+      setBusy(confirm ? "Sincronizando" : "Buscando la app anterior");
+      setTimeout(function () { // deja que el aviso se dibuje: la consulta detiene la pantalla unos segundos
+        var reply = api("vieja", { confirm: confirm });
+        setBusy("");
+        if (reply.error) { toastStore.push(reply.error, "danger"); return; }
+        if (!confirm) { setChanges(reply.changes); return; }
+        setChanges(null); store.load(reply); toastStore.push("Datos sincronizados", "success");
+      }, 60);
+    }
+    return h("div", { className: "stack" },
+      h("h2", null, "App anterior"),
+      h("p", { className: "muted" }, "Trae la caja, las mesas en juego con su tiempo y consumo, el inventario, los clientes y las deudas. Antes verás la lista de cambios. A la app anterior no se le cambia nada."),
+      h("div", null, h(Button, { variant: "secondary", disabled: !!busy, onClick: function () { ask(false); } }, busy || "Sincronizar")),
+      changes ? h(Modal, { title: "Esto va a cambiar", wide: true, onClose: function () { setChanges(null); } },
+        h("div", { className: "stack" },
+          changes.map(function (g) {
+            return h("section", { key: g.title }, h("h3", null, g.title),
+              g.lines.length ? h("ul", { className: "sync-list" }, g.lines.map(function (l, i) { return h("li", { key: i }, l); })) : h("p", { className: "muted" }, "Sin cambios"));
+          }),
+          h("p", { className: "muted" }, "Se guarda una copia en Descargas antes de cambiar. Desde ese momento usa solo esta app: lo que se haga en la otra no llega solo."),
+          h("div", { className: "actions" },
+            h(Button, { variant: "secondary", onClick: function () { setChanges(null); } }, "Cancelar"),
+            h(Button, { disabled: !!busy, onClick: function () { ask(true); } }, busy || "Aplicar cambios")))) : null
+    );
+  }
+
+  function PhoneAccess() {
+    var _link = useState(function () { return api("celular").phone || {}; }); var link = _link[0], setLink = _link[1];
+    useEffect(function () {
+      if (!link.busy) return;
+      var timer = setInterval(function () { setLink(api("celular").phone || {}); }, 1500);
+      return function () { clearInterval(timer); };
+    }, [link.busy]);
+    function turn(on) {
+      var reply = api("celular", { on: on });
+      if (reply.error) { toastStore.push(reply.error, "danger"); return; }
+      store.load(reply); setLink(reply.phone || {});
+    }
+    function copy() {
+      navigator.clipboard.writeText(link.url).then(function () { toastStore.push("Link copiado", "success"); }, function () { toastStore.push("No se pudo copiar. Selecciona el link y cópialo", "danger"); });
+    }
+    return h("div", { className: "stack" },
+      h("h2", null, "Mirar desde el celular"),
+      h("p", { className: "muted" }, "Un link para ver mesas, caja, deudas e historial en vivo, solo para mirar. Pide tu usuario y clave de administrador. Este PC debe estar encendido, con internet y con la app abierta. El link cambia si el PC se reinicia."),
+      link.url ? h(Field, { label: "Link" }, h(TextInput, { readOnly: true, value: link.url, onFocus: function (e) { e.target.select(); } })) : null,
+      link.busy ? h("p", { role: "status" }, "Creando el link. La primera vez puede tardar unos minutos; puedes seguir trabajando") : null,
+      link.error ? h("p", { className: "error", role: "alert" }, link.error) : null,
+      h("div", { className: "top-group" },
+        link.url ? h(Button, { variant: "secondary", onClick: copy }, "Copiar link") : link.busy ? null : h(Button, { variant: "secondary", onClick: function () { turn(true); } }, "Crear link"),
+        link.url || link.busy ? h(Button, { variant: "ghost", onClick: function () { turn(false); } }, "Apagar") : null));
   }
 
   function DatosPanel() {
@@ -3648,6 +4157,8 @@ void main() {
         h(Button, { variant: "secondary", onClick: function () { file.current.click(); } }, "Restaurar copia"),
         h("input", { ref: file, type: "file", accept: ".json", hidden: true, onChange: restore })
       ),
+      h(PhoneAccess),
+      h(OldAppSync),
       h("p", { className: "muted" }, "Versión del programa: ", h("span", { className: "num" }, store.version))
     );
   }
@@ -3660,11 +4171,11 @@ void main() {
     { tab: "config", section: "impresion", title: "Conecta la impresora", text: "Elige cómo imprimir, el ancho del papel y pulsa \"Imprimir prueba\". Más abajo decides qué boletas salen solas y cuáles preguntan." },
     { tab: "caja", title: "Abre la caja", text: "Cada turno empieza aquí: cuentas los billetes, las monedas y los productos. Sin caja abierta no se puede cobrar." },
     { tab: "mesas", title: "Maneja las mesas", text: "\"Iniciar\" enciende la mesa y su reloj. Toca una mesa para ver la cuenta, venderle productos, moverla a otra o editarla. \"Cobrar\" muestra el detalle antes de cerrar." },
-    { tab: "ventadirecta", title: "Vende en el mostrador", text: "Para quien compra algo sin jugar. Suma los productos y cobra." },
+    { tab: "ventadirecta", title: "Vende en el mostrador", text: "Para quien compra algo sin jugar. También se abre desde Mesas. Suma los productos y cobra." },
     { tab: "torneos", title: "Arma un torneo", text: "Pon los nombres, elige el formato y la app dibuja el cuadro. Toca un partido para darle mesa o anotar el resultado. Mientras se juega, lo ves también en Mesas." },
     { tab: "historial", title: "Revisa qué pasó", text: "Todo queda anotado: pausas, ventas, cambios y entradas. En \"Por revisar\" está lo delicado de tus empleados, como ajustes de stock o faltantes." },
-    { tab: "caja", title: "Cierra el turno", text: "Cobra todas las mesas y pulsa \"Cerrar caja\". Cuentas de nuevo, y la app te dice si falta o sobra dinero o productos." },
-    { tab: "config", section: "datos", title: "Guarda una copia", text: "Hazlo cada semana y llévala fuera de este PC: si se daña, es lo único que recupera tus datos. Las actualizaciones llegan solas y se instalan al volver a abrir la app." }
+    { tab: "caja", title: "Cierra el turno", text: "Si metes o sacas plata, anótalo con \"Modificar dinero\" y su motivo. Al final, cobra todas las mesas y pulsa \"Cerrar caja\". Cuentas de nuevo, y la app te dice si falta o sobra dinero o productos." },
+    { tab: "config", section: "datos", title: "Guarda una copia", text: "Aquí también activas \"Mirar desde el celular\". Si vienes de la app anterior, \"Sincronizar\" trae sus datos y antes te muestra qué va a cambiar. Hazlo cada semana y llévala fuera de este PC: si se daña, es lo único que recupera tus datos. Las actualizaciones llegan solas y se instalan al volver a abrir la app." }
   ];
 
   function TourCard(props) {
@@ -3692,15 +4203,136 @@ void main() {
     );
   }
 
+  function NameList(props) {
+    var _v = useState(""); var v = _v[0], setV = _v[1];
+    return h("div", { className: "stack" },
+      props.items.map(function (item) {
+        return h("form", { key: item.id + item.name, className: "row", onSubmit: function (e) { e.preventDefault(); run(props.rename(item.id, e.target.elements[0].value), null, "Guardado"); } },
+          h("input", { className: "input", "aria-label": "Nombre de " + item.name, defaultValue: item.name, maxLength: 80 }),
+          h(Button, { type: "submit", variant: "secondary" }, "Guardar"),
+          props.remove ? h(Button, { variant: "ghost", onClick: function () { if (confirm("¿Eliminar " + item.name + "?")) run(props.remove(item.id), null, "Eliminado"); } }, "Eliminar") : null);
+      }),
+      h("form", { className: "row", onSubmit: function (e) { e.preventDefault(); if (v.trim() && run(props.add(v.trim()), null, "Creado")) setV(""); } },
+        h(TextInput, { "aria-label": props.label, placeholder: props.label, value: v, maxLength: 80, onChange: function (e) { setV(e.target.value); } }),
+        h(Button, { type: "submit", disabled: !v.trim() }, "Agregar"))
+    );
+  }
+
+  function MeserosPanel(props) {
+    return h("section", { className: "stack narrow" }, h("h2", null, "Meseros"),
+      h(NameList, { items: props.state.waiters || [], label: "Mesero nuevo", add: actions.addWaiter, rename: actions.updateWaiter }));
+  }
+
+  function CategoriasPanel(props) {
+    var cats = props.state.categories || [];
+    return h("section", { className: "stack narrow" }, h("h2", null, "Categorías"),
+      h(NameList, { items: cats.filter(function (c) { return !c.parent; }), label: "Categoría nueva", add: function (n) { return actions.addCategory(n, null); }, rename: actions.updateCategory, remove: actions.deleteCategory }),
+      cats.filter(function (c) { return !c.parent; }).map(function (top) {
+        return h("div", { key: top.id, className: "stack" }, h("h3", null, "Subcategorías de " + top.name),
+          h(NameList, { items: cats.filter(function (c) { return c.parent === top.id; }), label: "Subcategoría de " + top.name, add: function (n) { return actions.addCategory(n, top.id); }, rename: actions.updateCategory, remove: actions.deleteCategory }));
+      }));
+  }
+
+  function JuegoPanel(props) {
+    var _m = useState(props.state.appSettings.min_minutes || 0); var m = _m[0], setM = _m[1];
+    return h("form", { className: "stack narrow", onSubmit: function (e) { e.preventDefault(); run(actions.updateAppSettings({ min_minutes: m }), null, "Guardado"); } },
+      h("h2", null, "Tiempo mínimo de juego"),
+      h(Field, { label: "Minutos (0 a 59)" }, h(NumberInput, { value: m, onChange: setM })),
+      h("div", { className: "actions" }, h(Button, { type: "submit" }, "Guardar")));
+  }
+
+  /* ------------------------------------------------------------------
+     Reportes
+     ------------------------------------------------------------------ */
+
+  function localDay(iso) { return new Date(iso).toLocaleDateString("sv-SE"); }
+
+  function ReportesView(props) {
+    var state = props.state, today = new Date().toLocaleDateString("sv-SE");
+    var _tab = useState(props.section || "ventas"); var tab = _tab[0], setTab = _tab[1];
+    var _from = useState(today); var from = _from[0], setFrom = _from[1];
+    var _to = useState(today); var to = _to[0], setTo = _to[1];
+    function inside(iso) { var d = localDay(iso); return d >= from && d <= to; }
+    var sales = state.sales.filter(function (s) { return inside(s.created_at); });
+    var voided = {};
+    state.sales.forEach(function (s) { if (s.void_of) voided[s.void_of] = true; });
+    function add(by, key, n, money) { by[key] = by[key] || [0, 0]; by[key][0] += n; by[key][1] += money; }
+    var head, rows = [], total = 0;
+
+    if (tab === "ventas") {
+      head = ["Fecha", "Venta", "Detalle", "Total"];
+      rows = sales.map(function (s) { total += s.total; var c = byId(state.clients, s.client_id); return [formatDateTime(s.created_at), (s.kind === "void" ? "Anulación" : saleTitle(state, s)) + (c ? ", " + c.name : ""), saleItems(s), s.total]; });
+    } else if (tab === "productos") {
+      var by = {};
+      sales.forEach(function (s) {
+        var items = (s.items || []).reduce(function (sum, i) { add(by, i.name, i.quantity, i.quantity * i.unit_price); return sum + i.quantity * i.unit_price; }, 0);
+        if (s.table_id && !s.group && s.total !== items) add(by, "Pool (tiempo)", s.kind === "void" ? -1 : 1, s.total - items);
+      });
+      head = ["Producto", "Cantidad", "Total"];
+      rows = Object.keys(by).sort().map(function (n) { total += by[n][1]; return [n, by[n][0], by[n][1]]; });
+    } else if (tab === "propinas") {
+      var tips = {};
+      sales.forEach(function (s) { if (s.tip) add(tips, (byId(state.waiters || [], s.waiter_id) || { name: "Sin mesero" }).name, 1, s.tip); });
+      head = ["Mesero", "Propina"];
+      rows = Object.keys(tips).sort().map(function (n) { total += tips[n][1]; return [n, tips[n][1]]; });
+    } else {
+      head = ["Fecha", "Usuario", "Tipo", "Motivo", "Monto"];
+      state.cashRegisters.forEach(function (r) {
+        (r.moves || []).forEach(function (m) {
+          if (!inside(m.at)) return;
+          total += m.kind === "in" ? m.amount : -m.amount;
+          rows.push([formatDateTime(m.at), (byId(state.users, m.by) || { full_name: "Usuario eliminado" }).full_name, m.kind === "in" ? "Ingreso" : "Retiro", m.note, m.amount]);
+        });
+      });
+    }
+    function save() {
+      var reply = api("exportar", { name: "Reporte de " + tab, rows: [head].concat(rows) });
+      if (reply.error) toastStore.push(reply.error, "danger"); else toastStore.push("Archivo guardado en Descargas", "success");
+    }
+    function annul(s) {
+      if (confirm("¿Anular la venta de " + formatMoney(s.total) + "? El stock vuelve y queda en el historial.")) run(actions.voidSale(s.id), null, "Venta anulada");
+    }
+    function copy(s) {
+      var width = ticketWidthChars(state), lines = buildTicketHeader(width, "COPIA DE VENTA");
+      lines.push(padLine(saleTitle(state, s), "", width), padLine("Vendida", formatDateTime(s.created_at), width));
+      (s.items || []).forEach(function (i) { lines.push(padLine(i.quantity + " x " + i.name, formatMoney(i.quantity * i.unit_price), width)); });
+      lines.push(divider(width, "="), padLine("TOTAL", formatMoney(s.total), width));
+      printTicket({ eventKey: "copy", title: "Copia de venta", lines: lines });
+    }
+
+    return h("div", { className: "view" },
+      h("div", { className: "view-head" }, h("h1", null, "Reportes"), h(Button, { variant: "secondary", disabled: !rows.length, onClick: save }, "Exportar a Excel")),
+      h("div", null, h(Segmented, { label: "Reporte", value: tab, onChange: setTab, options: [{ value: "ventas", label: "Ventas" }, { value: "productos", label: "Productos" }, { value: "propinas", label: "Propinas" }, { value: "movimientos", label: "Retiros e ingresos" }] })),
+      h("div", { className: "row narrow" },
+        h(Field, { label: "Desde" }, h("input", { type: "date", className: "input", value: from, onChange: function (e) { setFrom(e.target.value); } })),
+        h(Field, { label: "Hasta" }, h("input", { type: "date", className: "input", value: to, onChange: function (e) { setTo(e.target.value); } }))),
+      h(Bill, { rows: [["Total", formatMoney(total)]] }),
+      !rows.length ? h(Empty, { text: "Sin resultados en esas fechas" }) :
+        h("section", { className: "panel" }, h("div", { className: "panel-body" },
+          tab === "ventas" ? sales.slice().reverse().map(function (s) {
+            return h("div", { key: s.id, className: "row report-row" },
+              h("div", { style: { flex: 1 } }, s.kind === "void" ? "Anulación" : saleTitle(state, s), h("div", { className: "muted" }, formatDateTime(s.created_at) + (saleItems(s) ? ". " + saleItems(s) : ""))),
+              voided[s.id] ? h(Tag, { tone: "bad" }, "Anulada") : s.status === "open" ? h(Tag, { tone: "warn" }, "Pendiente") : null,
+              h("span", { className: "num" }, formatMoney(s.total)),
+              h(Button, { variant: "ghost", onClick: function () { copy(s); } }, "Imprimir"),
+              s.kind === "void" || voided[s.id] || props.readOnly ? null : h(Button, { variant: "ghost", onClick: function () { annul(s); } }, "Anular"));
+          }) : rows.map(function (r, i) {
+            return h("div", { key: i, className: "row report-row" },
+              h("span", { style: { flex: 1 } }, r.slice(0, -1).join(", ")),
+              h("span", { className: "num" }, formatMoney(r[r.length - 1])));
+          })))
+    );
+  }
+
   function ConfigView(props) {
     var _tab = useState(props.section || "usuarios"); var tab = _tab[0], setTab = _tab[1];
     useEffect(function () { if (props.section) setTab(props.section); }, [props.section]);
-    var panels = { usuarios: UsuariosPanel, impresion: ImpresionPanel, apariencia: AparienciaPanel, datos: DatosPanel, tutorial: TutorialPanel };
+    var panels = { meseros: MeserosPanel, categorias: CategoriasPanel, juego: JuegoPanel, usuarios: UsuariosPanel, impresion: ImpresionPanel, apariencia: AparienciaPanel, datos: DatosPanel, tutorial: TutorialPanel };
     return h("div", { className: "view" },
       h("div", { className: "view-head" }, h("h1", null, "Configuración"),
         h(Segmented, {
           label: "Sección", value: tab, onChange: setTab,
-          options: [{ value: "usuarios", label: "Usuarios" }, { value: "impresion", label: "Impresión" }, { value: "apariencia", label: "Apariencia" }, { value: "datos", label: "Datos" }, { value: "tutorial", label: "Tutorial" }]
+          options: [{ value: "usuarios", label: "Usuarios" }, { value: "meseros", label: "Meseros" }, { value: "categorias", label: "Categorías" }, { value: "juego", label: "Juego" }, { value: "impresion", label: "Impresión" }, { value: "apariencia", label: "Apariencia" }, { value: "datos", label: "Datos" }, { value: "tutorial", label: "Tutorial" }]
         })),
       h(panels[tab], props)
     );
@@ -3713,6 +4345,8 @@ void main() {
   var VIEWS = {
     mesas: { label: "Mesas", icon: "table", view: MesasView, monitor: true },
     caja: { label: "Caja", icon: "cash", view: CajaView, monitor: true },
+    maquinas: { label: "Máquinas", icon: "cash", view: MaquinasView, monitor: true },
+    clientes: { label: "Clientes", icon: "users", view: ClientesView, monitor: true },
     ventadirecta: { label: "Venta directa", icon: "receipt", view: VentaDirectaView },
     inventario: { label: "Inventario", icon: "box", view: InventarioView },
     torneos: { label: "Torneos", icon: "cup", view: TorneosView, monitor: true },
@@ -3720,13 +4354,14 @@ void main() {
     tarifas: { label: "Tarifas", icon: "percent", view: TarifasView },
     notificaciones: { label: "Avisos", icon: "bell", view: AvisosView, monitor: true },
     historial: { label: "Historial", icon: "history", view: HistorialView, monitor: true },
+    reportes: { label: "Reportes", icon: "receipt", view: ReportesView, admin: true },
     config: { label: "Configuración", icon: "cog", view: ConfigView, admin: true }
   };
 
   var NAV_GROUPS = [
-    { label: "Operación", keys: ["mesas", "caja", "ventadirecta", "inventario"] },
+    { label: "Operación", keys: ["mesas", "caja", "clientes", "maquinas", "ventadirecta", "inventario"] },
     { label: "Planificación", keys: ["torneos", "reservas", "tarifas"] },
-    { label: "Registro", keys: ["notificaciones", "historial", "config"] }
+    { label: "Registro", keys: ["notificaciones", "historial", "reportes", "config"] }
   ];
 
   function NotificationBell(props) {
@@ -3734,18 +4369,98 @@ void main() {
     var recent = sortByDateDesc(props.notifications, "created_at").slice(0, 5);
     return h("div", { className: "bell", onKeyDown: function (e) { if (e.key === "Escape") setOpen(false); } },
       h(IconButton, { icon: "bell", label: "Avisos recientes", expanded: open, onClick: function () { setOpen(!open); } },
-        recent.length ? h("span", { className: "bell-dot" }) : null),
+        recent.length || props.debt ? h("span", { className: "bell-dot" }) : null),
       open ? h("div", { className: "bell-list" },
-        recent.length ? recent.map(function (n) { return h("div", { key: n.id }, n.message); }) : h("div", { className: "muted" }, "Sin avisos")
+        props.debt ? h("div", { key: "debt" }, props.debt) : null,
+        recent.length ? recent.map(function (n) { return h("div", { key: n.id }, n.message); }) : props.debt ? null : h("div", { className: "muted" }, "Sin avisos")
       ) : null
     );
+  }
+
+  /* ------------------------------------------------------------------
+     Distribución clásica: el menú y los botones grandes de la app anterior
+     ------------------------------------------------------------------ */
+
+  // [título, vista, sección]
+  var CLASSIC_MENU = [
+    ["Caja", [["Apertura y cierre de caja", "caja"], ["Retiro / ingreso de efectivo", "caja"], ["Consulta de retiros e ingresos", "reportes", "movimientos"]]],
+    ["Ventas", [["Punto de venta", "ventadirecta"], ["Mesas y cambio de mesa", "mesas"], ["Pagar deuda cliente", "clientes"], ["Anular una venta", "reportes", "ventas"], ["Meseros", "config", "meseros"]]],
+    ["Reportes", [["Ventas diarias", "reportes", "ventas"], ["Ventas por producto", "reportes", "productos"], ["Propinas por mesero", "reportes", "propinas"]]],
+    ["Inventario", [["Consultar e ingresar", "inventario"], ["Categorías", "config", "categorias"]]],
+    ["Configurar mesas", [["Mesas y precios", "mesas"], ["Tiempo mínimo de juego", "config", "juego"], ["Horas con recargo", "tarifas"]]],
+    ["Clientes", [["Clientes y cuentas", "clientes"]]],
+    ["Usuarios", [["Creación de usuarios", "config", "usuarios"]]],
+    ["Más", [["Máquinas", "maquinas"], ["Torneos", "torneos"], ["Reservas", "reservas"], ["Avisos", "notificaciones"], ["Historial", "historial"], ["Impresión", "config", "impresion"], ["Apariencia", "config", "apariencia"], ["Datos y copias", "config", "datos"], ["Tutorial", "config", "tutorial"]]]
+  ];
+
+  function ClassicNav(props) {
+    var _open = useState(null); var open = _open[0], setOpen = _open[1];
+    useEffect(function () {
+      function away(e) { if (!e.target.closest || !e.target.closest(".menubar")) setOpen(null); }
+      document.addEventListener("pointerdown", away);
+      return function () { document.removeEventListener("pointerdown", away); };
+    }, []);
+    var state = props.state, count = debtors(state).length;
+    function quick(label, icon, onClick, current, badge) {
+      return h("button", { type: "button", className: "quick", "aria-current": current ? "page" : undefined, "data-count": badge || undefined, onClick: onClick },
+        h(Icon, { name: icon }), label);
+    }
+    return h(React.Fragment, null,
+      h("nav", { className: "menubar", "aria-label": "Principal", onKeyDown: function (e) { if (e.key === "Escape") setOpen(null); } },
+        h("img", { src: state.appSettings.theme === "light" ? LOGO_ON_WHITE : LOGO_COLOR_DATA_URL, className: "menubar-logo", alt: "7 Oriente, salón de pool" }),
+        CLASSIC_MENU.map(function (menu) {
+          var items = menu[1].filter(function (i) { return props.allowed(i[1]); });
+          if (!items.length) return null;
+          return h("div", { key: menu[0], className: "menu" },
+            h("button", { type: "button", "aria-expanded": open === menu[0], "data-count": menu[0] === "Más" && props.pending ? props.pending : undefined, onClick: function () { setOpen(open === menu[0] ? null : menu[0]); } }, menu[0]),
+            open === menu[0] ? h("div", { className: "drop" }, items.map(function (i) {
+              return h("button", { key: i[0], type: "button", onClick: function () { setOpen(null); props.go(i[1], i[2]); } }, i[0]);
+            })) : null);
+        }),
+        props.isAdmin ? h("button", { type: "button", className: "menu-back", onClick: function () { run(actions.updateAppSettings({ interface: "new" })); } }, "Interfaz nueva") : null),
+      h("div", { className: "quickbar" },
+        quick("Ventas pool", "table", function () { props.go("mesas"); }, props.tab === "mesas"),
+        props.readOnly ? null : quick("Ir a pagar mesa", "receipt", props.onPay),
+        quick("Deuda cliente", "users", function () { props.go("clientes"); }, props.tab === "clientes", count),
+        quick("Caja", "cash", function () { props.go("caja"); }, props.tab === "caja"),
+        quick("Máquinas", "cash", function () { props.go("maquinas"); }, props.tab === "maquinas"))
+    );
+  }
+
+  function PayPicker(props) {
+    var _pay = useState(null); var pay = _pay[0], setPay = _pay[1];
+    var state = props.state, busy = state.tables.filter(function (t) { return t.status !== "free"; });
+    if (pay) {
+      return h(CheckoutModal, { state: state, table: pay.table, at: pay.at, onClose: props.onClose,
+        onConfirm: function (charge) { props.onClose(); run(actions.payTable(pay.table.id, pay.at, charge), props.requestPrint); } });
+    }
+    return h(Modal, { title: "Ir a pagar mesa", onClose: props.onClose },
+      busy.length ? h("div", { className: "stack" }, busy.map(function (t) {
+        return h(Button, { key: t.id, variant: "secondary", onClick: function () { setPay({ table: t, at: Date.now() }); } }, t.name + ", " + formatMoney(tableBill(state, t, Date.now()).grandTotal));
+      })) : h(Empty, { text: "No hay mesas por cobrar" }));
+  }
+
+  // Cualquier usuario puede cambiar una clave si sabe la actual.
+  function PasswordModal(props) {
+    var _v = useState({ username: props.user.username, old: "", next: "", again: "" }); var v = _v[0], setV = _v[1];
+    function field(key, label, type) {
+      return h(Field, { label: label }, h(TextInput, { type: type, value: v[key], onChange: function (e) { var n = Object.assign({}, v); n[key] = e.target.value; setV(n); } }));
+    }
+    return h(Modal, { title: "Cambiar contraseña", onClose: props.onClose },
+      h("form", { className: "stack", onSubmit: function (e) {
+        e.preventDefault();
+        if (v.next !== v.again) { toastStore.push("Las claves nuevas no coinciden", "danger"); return; }
+        if (run(actions.changePassword(v.username, v.old, v.next), null, "Clave actualizada")) props.onClose();
+      } },
+        field("username", "Usuario", "text"), field("old", "Clave actual", "password"), field("next", "Clave nueva", "password"), field("again", "Repite la clave nueva", "password"),
+        h("div", { className: "actions" }, h(Button, { type: "submit", disabled: !v.old || !v.next }, "Cambiar clave"))));
   }
 
   function Shell(props) {
     var state = props.state, user = props.user;
     var isAdmin = user.role === "admin";
     // El monitor es solo de administradores: un empleado siempre opera la terminal.
-    var isMonitor = isAdmin && state.clientMode === "MONITOR";
+    var isMonitor = isAdmin && (PHONE || state.clientMode === "MONITOR");
     var register = state.currentCashRegisterId && byId(state.cashRegisters, state.currentCashRegisterId);
 
     function allowed(key) { return isMonitor ? VIEWS[key].monitor : isAdmin || !VIEWS[key].admin; }
@@ -3756,10 +4471,17 @@ void main() {
     var _cup = useState(null); // torneo abierto en Torneos
     var _tour = useState(null); var tour = _tour[0], setTour = _tour[1];
     function goToTour(at) { setTour(at); if (at !== null) setTab(TOUR[at].tab); }
+    var classic = state.appSettings.interface === "classic";
+    var _place = useState({ n: 0 }); var place = _place[0], setPlace = _place[1];
+    function go(key, section) { setTab(key); setPlace({ n: place.n + 1, section: section }); }
+    var _paying = useState(false); var paying = _paying[0], setPaying = _paying[1];
+    var _password = useState(false); var password = _password[0], setPassword = _password[1];
     var pending = isAdmin ? pendingReview(state).length : 0;
     var openDoor = isAdmin && !isMonitor && state.users.some(function (u) { return u.active && u.role === "admin" && u.factory; });
 
-    return h("div", { className: "shell" },
+    return h("div", { className: "shell" + (classic ? " shell--classic" : "") },
+      classic ? h(ClassicNav, { state: state, tab: tab, allowed: allowed, go: go, isAdmin: isAdmin, readOnly: isMonitor, pending: pending,
+        onPay: function () { if (register) setPaying(true); else toastStore.push("La caja está cerrada", "danger"); } }) :
       h("nav", { className: "side", "aria-label": "Principal" },
         h("img", { src: state.appSettings.theme === "light" && state.appSettings.sidebar === "light" ? LOGO_ON_WHITE : LOGO_COLOR_DATA_URL, className: "side-logo", alt: "7 Oriente, salón de pool" }),
         NAV_GROUPS.map(function (group) {
@@ -3767,7 +4489,7 @@ void main() {
           return keys.length ? h("div", { key: group.label, className: "side-group" },
             h("div", { className: "side-label" }, group.label),
             keys.map(function (key) {
-              return h("button", { key: key, type: "button", "data-count": key === "historial" && pending ? pending : undefined, "aria-current": tab === key ? "page" : undefined, onClick: function () { setTab(key); } },
+              return h("button", { key: key, type: "button", "data-count": key === "historial" && pending ? pending : key === "clientes" && debtors(state).length ? debtors(state).length : undefined, "aria-current": tab === key ? "page" : undefined, onClick: function () { setTab(key); } },
                 h(Icon, { name: VIEWS[key].icon }), VIEWS[key].label);
             })
           ) : null;
@@ -3778,29 +4500,34 @@ void main() {
           h("div", { className: "top-group" },
             h(Tag, { tone: register ? "ok" : "bad" }, register ? "Caja abierta desde las " + formatTime(register.opened_at) : "Caja cerrada")),
           h("div", { className: "top-group" },
-            isAdmin ? h(Segmented, {
+            isAdmin && !PHONE ? h(Segmented, {
               label: "Modo", value: state.clientMode,
               options: [{ value: "LOCAL", label: "Terminal" }, { value: "MONITOR", label: "Monitor" }],
               onChange: function (mode) { run(actions.setClientMode(mode)); }
             }) : null,
-            h(NotificationBell, { notifications: state.notifications }),
-            h("span", { className: "top-user" }, user.full_name),
-            h(IconButton, { icon: "logout", label: "Cerrar sesión", onClick: function () { run(actions.logout()); } })
+            h(NotificationBell, { notifications: state.notifications, debt: debtNotice(state) }),
+            h("button", { type: "button", className: "top-user", title: PHONE ? undefined : "Cambiar contraseña", disabled: PHONE, onClick: function () { setPassword(true); } }, user.full_name),
+            h(IconButton, { icon: "logout", label: "Cerrar sesión", onClick: function () { if (PHONE) store.leave(); else run(actions.logout()); } })
           )
         ),
+        PHONE ? h("div", { className: "notice", role: store.lost ? "alert" : undefined },
+          h("p", null, store.lost ? "Sin conexión con el salón. Lo que ves es de las " + formatTime(store.at) : "Solo lectura, últimos 7 días. Al día a las " + formatTime(store.at))) : null,
         store.update ? h("div", { className: "notice", role: "status" },
           h("p", null, "Actualización lista: se instala al cerrar y volver a abrir la app")) : null,
         openDoor ? h("div", { className: "notice", role: "alert" },
           h("p", null, "La clave de administrador sigue siendo 1234: cualquiera puede entrar como tú"),
           h(Button, { variant: "secondary", onClick: function () { setTab("config"); } }, "Cambiarla")) : null,
         h("main", { className: "main" }, h(VIEWS[tab].view, {
+          key: tab + place.n,
           state: state, user: user, readOnly: isMonitor, requestPrint: printFlow.requestPrint,
-          goToCaja: function () { setTab("caja"); },
+          goToCaja: function () { setTab("caja"); }, goToSale: function () { setTab("ventadirecta"); },
           cup: _cup[0], onCup: _cup[1], goToCup: function (id) { _cup[1](id); setTab("torneos"); },
-          goToTour: goToTour, section: tour === null ? undefined : TOUR[tour].section
+          goToTour: goToTour, section: tour === null ? place.section : TOUR[tour].section
         }))
       ),
       tour === null ? null : h(TourCard, { at: tour, onGo: goToTour }),
+      paying ? h(PayPicker, { state: state, requestPrint: printFlow.requestPrint, onClose: function () { setPaying(false); } }) : null,
+      password ? h(PasswordModal, { user: user, onClose: function () { setPassword(false); } }) : null,
       printFlow.pending ? h(PrintConfirmModal, { ticket: printFlow.pending, onCancel: printFlow.cancelPrint, onConfirm: printFlow.confirmPrint }) : null
     );
   }

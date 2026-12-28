@@ -75,11 +75,46 @@ fn cart(v: &Value) -> Res<()> {
 /// Billetes y monedas contados. Son opcionales, pero si vienen deben sumar el efectivo.
 fn bills(v: &Value, cash: i64) -> Res<Value> {
     let rows: Vec<(i64, i64)> = v.as_array().into_iter().flatten().map(|r| Ok((whole(&r["value"])?, whole(&r["count"])?))).collect::<Res<_>>()?;
-    let known = rows.iter().all(|(value, _)| [20000, 10000, 5000, 2000, 1000, 500, 100, 50].contains(value));
+    let known = rows.iter().all(|(value, _)| [20000, 10000, 5000, 2000, 1000, 500, 100, 50, 10].contains(value));
     if !rows.is_empty() && (!known || rows.iter().map(|(value, n)| value * n).sum::<i64>() != cash) {
         return Err("Los billetes y monedas no suman el efectivo".into());
     }
     Ok(rows.iter().map(|(value, n)| json!({ "value": value, "count": n })).collect())
+}
+
+/// Cómo se paga: solo los campos conocidos. Que sume lo que corresponde lo revisa `logica`.
+fn payment(v: &Value) -> Res<Value> {
+    if v.is_null() {
+        return Ok(Value::Null);
+    }
+    let mut out = only(v, &[], &["tip"], &["client_id", "waiter_id", "note"])?;
+    if v["note"].as_str().is_some_and(|s| s.len() > 1000) {
+        return Err("La observación es muy larga".into());
+    }
+    let paid = if v["payments"].is_null() { json!({}) } else { v["payments"].clone() };
+    out["payments"] = only(&paid, &[], &["cash", "debit", "credit", "transfer"], &[])?;
+    if !v["split"].is_null() {
+        let parts = v["split"].as_array().filter(|p| p.len() == 2).ok_or("La división es entre 2")?;
+        out["split"] = parts.iter().map(|p| only(p, &["client_id", "method"], &["amount"], &[])).collect::<Res<Vec<_>>>()?.into();
+    }
+    Ok(out)
+}
+
+/// Campos de la app anterior: código único, tipo y productos base que existan y no sean compuestos.
+fn product(state: &Value, p: &Value, id: &Value) -> Res<()> {
+    let products = || state["products"].as_array().into_iter().flatten();
+    if products().any(|o| o["id"] != *id && !p["code"].is_null() && o["code"] == p["code"]) {
+        return Err("Producto ya Existe en la Base de Datos".into());
+    }
+    if ["subcategory", "description"].iter().any(|k| !p[*k].is_null() && p[*k].as_str().is_none_or(|s| s.len() > 500)) || !(p["no_stock"].is_null() || p["no_stock"].is_boolean()) {
+        return Err("Hay un campo que no es válido".into());
+    }
+    for c in p["components"].as_array().into_iter().flatten() {
+        if whole(&c["quantity"])? < 1 || !has(state, "products", &c["product_id"])?["components"].as_array().is_none_or(Vec::is_empty) || c["product_id"] == *id {
+            return Err("Hay un producto base que no es válido".into());
+        }
+    }
+    Ok(())
 }
 
 /// El conteo debe traer todos los productos; el nombre se toma del inventario, no de la pantalla.
@@ -99,7 +134,8 @@ fn count(state: &Value, v: &Value) -> Res<Value> {
 /// Devuelve los argumentos completos para `logica::run`, con quien actúa tomado de la sesión.
 pub fn check(state: &Value, user: &Value, action: &str, args: &[Value], now: i64) -> Res<Vec<Value>> {
     let admin = user["role"] == "admin";
-    if !admin && ADMIN_ONLY.contains(&action) {
+    let classic = crate::clasica::ACTIONS.contains(&action);
+    if !admin && (ADMIN_ONLY.contains(&action) || classic && !crate::clasica::EMPLOYEE.contains(&action)) {
         return Err("Eso solo lo puede hacer un administrador".into());
     }
     let me = &user["id"];
@@ -124,17 +160,25 @@ pub fn check(state: &Value, user: &Value, action: &str, args: &[Value], now: i64
             if at > now + 1000 || at < now - 10 * 60_000 {
                 return Err("La cuenta quedó abierta mucho rato. Vuelve a abrir el cobro".into());
             }
-            return Ok(vec![arg(0).clone(), me.clone(), json!(at)]);
+            return Ok(vec![arg(0).clone(), me.clone(), json!(at), payment(arg(2))?]);
         }
-        "sellToTable" => cart(arg(1)).and(has(state, "tables", arg(0)).map(drop))?,
-        "directSale" => cart(arg(0))?,
+        "sellToTable" => {
+            cart(arg(1)).and(has(state, "tables", arg(0)))?;
+            let note = arg(2).as_str().unwrap_or_default().chars().take(300).collect::<String>();
+            return Ok(vec![arg(0).clone(), arg(1).clone(), me.clone(), json!(note)]);
+        }
+        "directSale" => {
+            cart(arg(0))?;
+            return Ok(vec![arg(0).clone(), me.clone(), payment(arg(1))?]);
+        }
         "migrateTable" => {}
         "openCashRegister" if register_open => return Err("La caja ya está abierta".into()),
         "closeCashRegister" if !register_open => return Err("La caja ya está cerrada".into()),
         "openCashRegister" | "closeCashRegister" => {
             let cash = if action == "openCashRegister" { "initialCash" } else { "finalCash" };
             let total = whole(&arg(0)[cash])?;
-            out[0] = json!({ cash: total, "cashDetail": bills(&arg(0)["cashDetail"], total)?, "inventorySnapshot": count(state, &arg(0)["inventorySnapshot"])? });
+            let snapshot = count(state, &arg(0)["inventorySnapshot"])?;
+            out[0] = json!({ cash: total, "cashDetail": bills(&arg(0)["cashDetail"], total)?, "inventorySnapshot": snapshot, "notes": arg(0)["notes"].as_str().unwrap_or_default().chars().take(300).collect::<String>() });
         }
         "adjustStock" => {
             has(state, "products", arg(0))?;
@@ -149,8 +193,11 @@ pub fn check(state: &Value, user: &Value, action: &str, args: &[Value], now: i64
             }
         }
         "addTable" => {
-            out[0] = only(arg(0), &["name", "color", "ball_icon"], &["hourly_rate"], &[])?;
+            out[0] = only(arg(0), &["name", "color", "ball_icon", "kind"], &["hourly_rate"], &[])?;
             filled(&out[0]["name"])?;
+            if !["cartas", "domino"].contains(&out[0]["kind"].as_str().unwrap_or("cartas")) {
+                return Err("Ese tipo de mesa no existe".into());
+            }
             if !admin {
                 out[0]["hourly_rate"] = json!(6000);
             }
@@ -160,9 +207,19 @@ pub fn check(state: &Value, user: &Value, action: &str, args: &[Value], now: i64
             if i == 1 {
                 has(state, "products", arg(0))?;
             }
-            out[i] = only(arg(i), &["name", "category"], &["price", "stock", "low_stock_threshold"], &[])?;
+            out[i] = only(arg(i), &["name", "category", "code"], &["price", "stock", "low_stock_threshold", "cost", "type"], &["subcategory", "description", "no_stock", "components"])?;
+            product(state, &out[i], if i == 1 { arg(0) } else { &Value::Null })?;
+            if i == 0 && out[0]["code"].is_null() {
+                out[0]["code"] = json!(crate::clasica::next_code(state));
+            }
         }
-        "deleteProduct" => drop(has(state, "products", arg(0))?),
+        "deleteProduct" => {
+            has(state, "products", arg(0))?;
+            let uses = |p: &&Value| p["components"].as_array().into_iter().flatten().any(|c| c["product_id"] == *arg(0));
+            if let Some(p) = state["products"].as_array().into_iter().flatten().find(uses) {
+                return Err(format!("Es producto base de {}. Quítalo de ahí primero", p["name"].as_str().unwrap_or_default()));
+            }
+        }
         "addReservation" => {
             has(state, "tables", &arg(0)["table_id"])?;
             filled(&arg(0)["customer_name"])?;
@@ -193,6 +250,9 @@ pub fn check(state: &Value, user: &Value, action: &str, args: &[Value], now: i64
         }
         "deleteUser" if arg(0) == me => return Err("No puedes eliminar tu propio usuario".into()),
         "deleteUser" => drop(has(state, "users", arg(0))?),
+        "payDebt" => out.resize(3, Value::Null), // cliente, medio y, si se paga un solo cargo, cuál
+        _ if classic => {} // se validan en clasica.rs
+        "updateAppSettings" if !arg(0)["min_minutes"].is_null() && whole(&arg(0)["min_minutes"])? > 59 => return Err("Máximo para ingreso son 59 min !".into()),
         name if crate::torneos::ACTIONS.contains(&name) => {} // se validan en torneos.rs
         "setClientMode" => return Ok(args.to_vec()),
         "markReviewed" | "setRateMode" | "updatePrintSetting" | "updateAppSettings" => {}
